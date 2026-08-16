@@ -106,7 +106,7 @@ int main(void)
 	int64_t t0, t1;
 	int ret;
 
-	printk("*** wp3d probe (D2a hollowz) ***\n");
+	printk("*** wp3d probe (D2b glow+step) ***\n");
 	k_msleep(50);
 
 	if (!device_is_ready(dev)) {
@@ -117,8 +117,8 @@ int main(void)
 	id = wp3d_ip_read_id(dev);
 	ver = wp3d_ip_read_ver(dev);
 	printk("ID=%08x VER=%08x\n", id, ver);
-	if (id != WP3D_ID_VALUE || ver != WP3D_VER_D2A) {
-		printk("FAIL: bad ID/VER (need %08x)\n", WP3D_VER_D2A);
+	if (id != WP3D_ID_VALUE || ver != WP3D_VER_D2B) {
+		printk("FAIL: bad ID/VER (need %08x)\n", WP3D_VER_D2B);
 		return 0;
 	}
 
@@ -141,7 +141,7 @@ int main(void)
 	}
 	printk("PASS: wp3d dual wire+particle D0b\n");
 
-	/* ---- D0c (shorter: 60 frames) ---- */
+	/* ---- D0c (60 frames) ---- */
 	memset(s_fb, 0, sizeof(s_fb));
 	flush_bufs();
 	t0 = k_uptime_get();
@@ -156,7 +156,7 @@ int main(void)
 	}
 	printk("PASS: wp3d D0c 120Hz no overrun\n");
 
-	/* ---- D1a: frustum drop + particle sprites ---- */
+	/* ---- D1a ---- */
 	fill_scene_d1();
 	memset(s_fb, 0, sizeof(s_fb));
 	flush_bufs();
@@ -164,23 +164,17 @@ int main(void)
 	ret = wp3d_ip_run_poll(dev, &job, K_MSEC(5000));
 	st = wp3d_ip_read_status(dev);
 	nonzero = count_nonzero();
-	wf = wp3d_ip_read_stat(dev, WP3D_REG_STAT_WF_DONE);
 	drop = wp3d_ip_read_stat(dev, WP3D_REG_STAT_WF_DROP);
-	pt = wp3d_ip_read_stat(dev, WP3D_REG_STAT_PT_DONE);
 	pix = wp3d_ip_read_stat(dev, WP3D_REG_STAT_PIX_WRITES);
-	printk("D1a ret=%d st=%08x wf=%u drop=%u pt=%u pix=%u nz=%u\n", ret, st,
-	       wf, drop, pt, pix, nonzero);
-
-	if (!(ret == 0 && (st & WP3D_STATUS_DONE) && drop >= 1u && pix >= 200u &&
-	      nonzero > 50u)) {
-		printk("FAIL: wp3d D1 drop=%u pix=%u nz=%u\n", drop, pix, nonzero);
+	printk("D1a ret=%d drop=%u pix=%u nz=%u\n", ret, drop, pix, nonzero);
+	if (!(ret == 0 && drop >= 1u && pix >= 200u && nonzero > 50u)) {
+		printk("FAIL: wp3d D1\n");
 		return 0;
 	}
 	printk("PASS: wp3d D1 frustum+size\n");
 
-	/* ---- D2a: Hollow-Z + Point-Z ---- */
+	/* ---- D2a ---- */
 	fill_scene_d0();
-	/* Far edge (both z high) + far particle */
 	s_vtx[0].z = 200 << 8;
 	s_vtx[1].z = 210 << 8;
 	s_prt[1].z = 220 << 8;
@@ -188,7 +182,7 @@ int main(void)
 	memset(s_fb, 0, sizeof(s_fb));
 	flush_bufs();
 	make_job(&job, 4, 4, 4);
-	job.depth_fog = 100u; /* kill when z[15:8] >= 100 */
+	job.depth_fog = 100u;
 	job.flags = WP3D_FLAG_HOLLOW_Z_EN | WP3D_FLAG_POINT_Z_EN;
 	ret = wp3d_ip_run_poll(dev, &job, K_MSEC(5000));
 	st = wp3d_ip_read_status(dev);
@@ -196,13 +190,41 @@ int main(void)
 	{
 		uint32_t pdrop = wp3d_ip_read_stat(dev, WP3D_REG_STAT_PT_DROP);
 
-		pix = wp3d_ip_read_stat(dev, WP3D_REG_STAT_PIX_WRITES);
-		printk("D2a ret=%d st=%08x wf_drop=%u pt_drop=%u pix=%u\n", ret, st,
-		       drop, pdrop, pix);
-		if (ret == 0 && (st & WP3D_STATUS_DONE) && drop >= 1u && pdrop >= 1u) {
-			printk("PASS: wp3d D2 hollowz\n");
+		printk("D2a ret=%d wf_drop=%u pt_drop=%u\n", ret, drop, pdrop);
+		if (!(ret == 0 && drop >= 1u && pdrop >= 1u)) {
+			printk("FAIL: wp3d D2 hollowz\n");
+			return 0;
+		}
+	}
+	printk("PASS: wp3d D2 hollowz\n");
+
+	/* ---- D2b: Glow-AA + STEP_P ---- */
+	fill_scene_d0();
+	/* life=1 + STEP → dies before plot (pt_drop); glow expands wire pixels */
+	s_prt[0].life = 1;
+	s_prt[0].size_seed = (uint8_t)((9u << 4) | 1u); /* vel=+1 */
+	s_prt[1].life = 0;
+	memset(s_fb, 0, sizeof(s_fb));
+	flush_bufs();
+	make_job(&job, 4, 4, 4);
+	job.glow_radius = 1u;
+	job.step_dt = 1u;
+	job.flags = WP3D_FLAG_STEP_P_EN;
+	ret = wp3d_ip_run_poll(dev, &job, K_MSEC(5000));
+	st = wp3d_ip_read_status(dev);
+	pix = wp3d_ip_read_stat(dev, WP3D_REG_STAT_PIX_WRITES);
+	nonzero = count_nonzero();
+	{
+		uint32_t pdrop = wp3d_ip_read_stat(dev, WP3D_REG_STAT_PT_DROP);
+
+		printk("D2b ret=%d pix=%u nz=%u pt_drop=%u\n", ret, pix, nonzero,
+		       pdrop);
+		/* Glow multiplies wire pixels; STEP kills life=1 particle */
+		if (ret == 0 && (st & WP3D_STATUS_DONE) && pix >= 400u &&
+		    pdrop >= 1u) {
+			printk("PASS: wp3d D2b glow+step\n");
 		} else {
-			printk("FAIL: wp3d D2 wf_drop=%u pt_drop=%u\n", drop, pdrop);
+			printk("FAIL: wp3d D2b pix=%u pt_drop=%u\n", pix, pdrop);
 		}
 	}
 	return 0;

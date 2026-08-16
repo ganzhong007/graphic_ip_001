@@ -91,6 +91,8 @@ void wp3d_ip_load_job(const struct device *dev, const struct wp3d_job *job)
 	wp_write(dev, WP3D_REG_DISP_MODE, job->disp_mode);
 	wp_write(dev, WP3D_REG_DEPTH_FOG, job->depth_fog);
 	wp_write(dev, WP3D_REG_FLAGS, job->flags);
+	wp_write(dev, WP3D_REG_GLOW_RADIUS, job->glow_radius);
+	wp_write(dev, WP3D_REG_STEP_DT, job->step_dt);
 	wp_write(dev, WP3D_REG_FRAME_HZ, 120u);
 	wp_write(dev, WP3D_REG_TOKEN_WEIGHT, (1u << 16) | 1u);
 	wp_write(dev, WP3D_REG_VTX_LO, (uint32_t)(job->vtx_pa & 0xffffffffu));

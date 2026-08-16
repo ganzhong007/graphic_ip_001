@@ -71,7 +71,7 @@ module wp3d_render_ip_d0 #(
 );
 
   localparam ID_VAL  = 32'h5750_3344; // 'WP3D'
-  localparam VER_VAL = 32'h0001_0005; // D2a: Hollow-Z + Point-Z
+  localparam VER_VAL = 32'h0001_0006; // D2b: Glow-AA + STEP_P
 
   localparam CTRL_EN_WIRE     = 32'h010;
   localparam CTRL_EN_PARTICLE = 32'h020;
@@ -91,9 +91,11 @@ module wp3d_render_ip_d0 #(
   localparam [4:0] ST_WR_WAIT_B  = 5'd12;
   localparam [4:0] ST_DONE       = 5'd13;
   localparam [4:0] ST_ERR        = 5'd14;
+  localparam [4:0] ST_GLOW_PLOT  = 5'd15;
 
   localparam [1:0] RET_WIRE = 2'd0;
   localparam [1:0] RET_PRT  = 2'd1;
+  localparam [1:0] RET_GLOW = 2'd2;
 
   localparam [7:0] ERR_ABORT = 8'd1;
   localparam [7:0] ERR_AXI_R = 8'd2;
@@ -150,6 +152,7 @@ module wp3d_render_ip_d0 #(
   reg signed [15:0] prt_z [0:MAX_P-1];
   reg [7:0]         prt_life [0:MAX_P-1];
   reg [3:0]         prt_size [0:MAX_P-1];
+  reg [7:0]         prt_seed [0:MAX_P-1];
 
   reg signed [15:0] pix_x, pix_y;
   reg signed [15:0] pix_z;
@@ -158,6 +161,12 @@ module wp3d_render_ip_d0 #(
   /* Particle sprite iterators (size×size block, top-left at particle) */
   reg signed [15:0] spr_base_x, spr_base_y;
   reg [3:0]         spr_size, spr_dx, spr_dy;
+
+  /* Glow-AA: 4-neighbor halo after center write when GLOW_RADIUS != 0 */
+  reg [2:0]         glow_i;
+  reg [1:0]         glow_ret; /* RET_WIRE / RET_PRT after halo */
+  reg signed [15:0] glow_cx, glow_cy;
+  reg [31:0]        glow_dim;
 
   reg signed [15:0] ln_x, ln_y;
   reg signed [15:0] ln_z, ln_z_step;
@@ -240,6 +249,15 @@ module wp3d_render_ip_d0 #(
       end
     end
   endfunction
+
+  function automatic [31:0] dim_argb;
+    input [31:0] c;
+    begin
+      dim_argb = {c[31:24], c[23:16] >> 1, c[15:8] >> 1, c[7:0] >> 1};
+    end
+  endfunction
+
+  wire glow_en = (r_glow[7:0] != 8'd0);
 
   function automatic [31:0] status_word;
     input bsy, dn, er, ovw, ovp;
@@ -704,6 +722,7 @@ module wp3d_render_ip_d0 #(
               end else begin
                 prt_z[load_idx] <= m_axi_rdata[15:0];
                 prt_life[load_idx] <= m_axi_rdata[23:16];
+                prt_seed[load_idx] <= m_axi_rdata[31:24];
                 /* size_seed[3:0]: 0 → 1px, else clamp 1..8 */
                 if (m_axi_rdata[27:24] == 4'd0)
                   prt_size[load_idx] <= 4'd1;
@@ -757,17 +776,41 @@ module wp3d_render_ip_d0 #(
                 prt_idx <= prt_idx + 5'd1;
                 r_stat_pt_done <= r_stat_pt_done + 32'd1;
                 r_stat_pt_drop <= r_stat_pt_drop + 32'd1;
-              end else begin
-              spr_base_x <= prt_x[prt_idx];
-              spr_base_y <= prt_y[prt_idx];
-              spr_size <= prt_size[prt_idx];
-              spr_dx <= 4'd0;
-              spr_dy <= 4'd0;
-              pix_x <= prt_x[prt_idx];
-              pix_y <= prt_y[prt_idx];
-              pix_z <= prt_z[prt_idx];
-              pix_argb <= color_from_z(prt_z[prt_idx], mono_mode);
-              m_state <= ST_PRT_PLOT;
+              end else begin : prt_start
+                reg signed [15:0] nx, ny;
+                reg [7:0] nl;
+                reg signed [4:0] vx, vy;
+                nx = prt_x[prt_idx];
+                ny = prt_y[prt_idx];
+                nl = prt_life[prt_idx];
+                if (r_flags[3] && (r_step_dt[7:0] != 8'd0)) begin
+                  /* STEP_P: size_seed[7:4] → signed vel -8..7 (px per dt) */
+                  vx = $signed({1'b0, prt_seed[prt_idx][7:4]}) - 5'sd8;
+                  vy = 5'sd0;
+                  nx = nx + ((vx * $signed({1'b0, r_step_dt[7:0]})) <<< 8);
+                  ny = ny + ((vy * $signed({1'b0, r_step_dt[7:0]})) <<< 8);
+                  if (nl > 8'd0)
+                    nl = nl - 8'd1;
+                  prt_x[prt_idx] <= nx;
+                  prt_y[prt_idx] <= ny;
+                  prt_life[prt_idx] <= nl;
+                end
+                if (nl == 8'd0) begin
+                  prt_idx <= prt_idx + 5'd1;
+                  r_stat_pt_done <= r_stat_pt_done + 32'd1;
+                  r_stat_pt_drop <= r_stat_pt_drop + 32'd1;
+                end else begin
+                  spr_base_x <= nx;
+                  spr_base_y <= ny;
+                  spr_size <= prt_size[prt_idx];
+                  spr_dx <= 4'd0;
+                  spr_dy <= 4'd0;
+                  pix_x <= nx;
+                  pix_y <= ny;
+                  pix_z <= prt_z[prt_idx];
+                  pix_argb <= color_from_z(prt_z[prt_idx], mono_mode);
+                  m_state <= ST_PRT_PLOT;
+                end
               end
             end else begin
               prt_idx <= prt_idx + 5'd1;
@@ -885,6 +928,11 @@ module wp3d_render_ip_d0 #(
               wire_turn <= 1'b1;
             m_state <= ST_RENDER;
           end else if (in_bounds) begin
+            glow_i <= 3'd0;
+            glow_cx <= pix_x;
+            glow_cy <= pix_y;
+            glow_dim <= dim_argb(pix_argb);
+            glow_ret <= RET_WIRE;
             beat_addr <= pix_addr;
             beat_data <= pix_argb;
             beat_loaded <= 1'b0;
@@ -941,6 +989,11 @@ module wp3d_render_ip_d0 #(
             err_code <= ERR_ABORT;
             m_state <= ST_ERR;
           end else if (in_bounds) begin
+            glow_i <= 3'd0;
+            glow_cx <= pix_x;
+            glow_cy <= pix_y;
+            glow_dim <= dim_argb(pix_argb);
+            glow_ret <= RET_PRT;
             beat_addr <= pix_addr;
             beat_data <= pix_argb;
             beat_loaded <= 1'b0;
@@ -1012,7 +1065,29 @@ module wp3d_render_ip_d0 #(
               m_state <= ST_ERR;
             end else begin
               r_stat_pix_writes <= r_stat_pix_writes + 32'd1;
-              if (ret_kind == RET_WIRE) begin
+              if (glow_en && (glow_i < 3'd4) &&
+                  ((ret_kind == RET_WIRE) || (ret_kind == RET_PRT) ||
+                   (ret_kind == RET_GLOW))) begin
+                /* Arm next halo neighbor (N,E,S,W) */
+                begin : glow_arm
+                  reg signed [15:0] gx, gy;
+                  gx = glow_cx;
+                  gy = glow_cy;
+                  case (glow_i[1:0])
+                    2'd0: gy = gy - 16'sd256;
+                    2'd1: gx = gx + 16'sd256;
+                    2'd2: gy = gy + 16'sd256;
+                    default: gx = gx - 16'sd256;
+                  endcase
+                  pix_x <= gx;
+                  pix_y <= gy;
+                  pix_argb <= glow_dim;
+                  glow_i <= glow_i + 3'd1;
+                  ret_kind <= RET_GLOW;
+                  m_state <= ST_GLOW_PLOT;
+                end
+              end else if ((ret_kind == RET_WIRE) ||
+                           ((ret_kind == RET_GLOW) && (glow_ret == RET_WIRE))) begin
                 begin : wire_after_wr
                   reg signed [15:0] nx, ny, nz;
                   reg signed [31:0] nerr;
@@ -1082,6 +1157,108 @@ module wp3d_render_ip_d0 #(
                     m_state <= ST_RENDER;
                   end
                 end
+              end
+            end
+          end
+        end
+
+        ST_GLOW_PLOT: begin
+          if (abort_req) begin
+            err_code <= ERR_ABORT;
+            m_state <= ST_ERR;
+          end else if (in_bounds) begin
+            beat_addr <= pix_addr;
+            beat_data <= pix_argb;
+            beat_loaded <= 1'b0;
+            aw_done <= 1'b0;
+            w_done <= 1'b0;
+            ret_kind <= RET_GLOW;
+            m_state <= ST_WR_ISSUE;
+          end else if (glow_en && (glow_i < 3'd4)) begin
+            begin : glow_skip
+              reg signed [15:0] gx, gy;
+              gx = glow_cx;
+              gy = glow_cy;
+              case (glow_i[1:0])
+                2'd0: gy = gy - 16'sd256;
+                2'd1: gx = gx + 16'sd256;
+                2'd2: gy = gy + 16'sd256;
+                default: gx = gx - 16'sd256;
+              endcase
+              pix_x <= gx;
+              pix_y <= gy;
+              pix_argb <= glow_dim;
+              glow_i <= glow_i + 3'd1;
+              m_state <= ST_GLOW_PLOT;
+            end
+          end else if (glow_ret == RET_WIRE) begin
+            begin : wire_after_glow_oob
+              reg signed [15:0] nx, ny, nz;
+              reg signed [31:0] nerr;
+              reg [15:0] nstep;
+              nx = ln_x;
+              ny = ln_y;
+              nz = ln_z;
+              nerr = ln_err;
+              nstep = ln_step_i;
+              if (nstep < ln_steps) begin
+                if (ln_dom_x) begin
+                  nerr = nerr + $signed({16'd0, ln_dy_abs});
+                  if (nerr >= 0) begin
+                    ny = ny + ln_sy;
+                    nerr = nerr - $signed({16'd0, ln_dx_abs});
+                  end
+                  nx = nx + ln_sx;
+                end else begin
+                  nerr = nerr + $signed({16'd0, ln_dx_abs});
+                  if (nerr >= 0) begin
+                    nx = nx + ln_sx;
+                    nerr = nerr - $signed({16'd0, ln_dy_abs});
+                  end
+                  ny = ny + ln_sy;
+                end
+                nz = nz + ln_z_step;
+                nstep = nstep + 16'd1;
+              end else begin
+                nstep = nstep + 16'd1;
+              end
+              ln_x <= nx;
+              ln_y <= ny;
+              ln_z <= nz;
+              ln_err <= nerr;
+              ln_step_i <= nstep;
+              pix_x <= nx <<< 8;
+              pix_y <= ny <<< 8;
+              pix_z <= nz;
+              pix_argb <= color_from_z(nz, mono_mode);
+            end
+            m_state <= ST_WIRE_STEP;
+          end else begin
+            begin : prt_after_glow_oob
+              reg [3:0] ndx, ndy;
+              ndx = spr_dx;
+              ndy = spr_dy;
+              if ((ndx + 4'd1) < spr_size) begin
+                ndx = ndx + 4'd1;
+                spr_dx <= ndx;
+                pix_x <= spr_base_x + {4'd0, ndx, 8'd0};
+                pix_y <= spr_base_y + {4'd0, ndy, 8'd0};
+                m_state <= ST_PRT_PLOT;
+              end else if ((ndy + 4'd1) < spr_size) begin
+                ndx = 4'd0;
+                ndy = ndy + 4'd1;
+                spr_dx <= ndx;
+                spr_dy <= ndy;
+                pix_x <= spr_base_x;
+                pix_y <= spr_base_y + {4'd0, ndy, 8'd0};
+                m_state <= ST_PRT_PLOT;
+              end else begin
+                prt_idx <= prt_idx + 5'd1;
+                r_stat_pt_done <= r_stat_pt_done + 32'd1;
+                r_stat_tok_p <= r_stat_tok_p + 32'd1;
+                if (run_wire)
+                  wire_turn <= 1'b0;
+                m_state <= ST_RENDER;
               end
             end
           end

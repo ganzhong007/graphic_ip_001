@@ -21,6 +21,8 @@ struct wp3d_job {
 	uint32_t disp_mode;
 	uint32_t depth_fog;
 	uint32_t flags;
+	uint32_t glow_radius;
+	uint32_t step_dt;
 	uint32_t ctrl_extra; /* OR into CTRL besides START/IRQ */
 	uint64_t vtx_pa;
 	uint32_t vtx_count;

@@ -9,11 +9,12 @@ extern "C" {
 #endif
 
 #define WP3D_ID_VALUE              0x57503344u /* 'WP3D' */
-#define WP3D_VER_D2A               0x00010005u /* D2a: Hollow-Z + Point-Z */
-#define WP3D_VER_D1A               WP3D_VER_D2A
-#define WP3D_VER_D0C               WP3D_VER_D2A
-#define WP3D_VER_D0B               WP3D_VER_D2A
-#define WP3D_VER_D0                WP3D_VER_D2A
+#define WP3D_VER_D2B               0x00010006u /* D2b: Glow-AA + STEP_P */
+#define WP3D_VER_D2A               WP3D_VER_D2B
+#define WP3D_VER_D1A               WP3D_VER_D2B
+#define WP3D_VER_D0C               WP3D_VER_D2B
+#define WP3D_VER_D0B               WP3D_VER_D2B
+#define WP3D_VER_D0                WP3D_VER_D2B
 
 #define WP3D_REG_ID                0x000u
 #define WP3D_REG_VER               0x004u
