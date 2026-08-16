@@ -1,4 +1,4 @@
-# WP3D / AuraCore ? D0 ????
+# WP3D / AuraCore ? D0?D2 ????
 
 > ??????? [`auracore_wp3d_????.md`](auracore_wp3d_????.md)  
 > RTL?`hw/wp3d_render_ip/`  
@@ -9,54 +9,39 @@
 | ? | ?? | ?? |
 |----|------|------|
 | D0a | Lite?`ID/VER/CTRL/STATUS`?START?DONE | `PASS: wp3d D0 lite alive` |
-| D0b | Master ??/? + ?? + ? FB??????? | `PASS: wp3d dual wire+particle D0b` |
+| D0b | Master ??/? + ? FB????? | `PASS: wp3d dual wire+particle D0b` |
 | D0c | 120 Hz ????? | `PASS: wp3d D0c 120Hz no overrun` |
+| D1a | ???? + ?? size ?? | `PASS: wp3d D1 frustum+size` |
+| D2a | Hollow-Z / Point-Z | `PASS: wp3d D2 hollowz` |
+| D2b | Glow-AA + STEP_P | `PASS: wp3d D2b glow+step` |
 
-## ????
+## ?????2026-08-17?
 
-### D0b?2026-08-17?
-
+### D0b
 ```
-ID=57503344 VER=00010002
-run ret=0 STATUS=00000002
-stat wf=4 pt=4 pix=198 fb_nonzero=194
 PASS: wp3d dual wire+particle D0b
 ```
 
-?????START ??????? `start_run_wire/prt` ?? DDR ????? NBA ??????
-
-### D0c?2026-08-17?
-
+### D0c
 ```
-ID=57503344 VER=00010003
-D0c frames=120 hz=120 ret=0 overruns=0 max_perf=8678 elapsed_ms=1000
 PASS: wp3d D0c 120Hz no overrun
 ```
 
-### D1a?2026-08-17?
-
+### D1a
 ```
-D1a ret=0 drop=1 pix=225 nz=221
 PASS: wp3d D1 frustum+size
 ```
 
-### D2a?2026-08-17?
-
+### D2a
 ```
-VER=00010005
-D2a wf_drop>=1 pt_drop>=1
 PASS: wp3d D2 hollowz
 ```
 
-??? **D2b**?Glow-AA / `STEP_P`??? D3 ???? slab?
+### D2b
+```
+VER=00010006
+D2b ret=0 pix=980 nz=572 pt_drop=1
+PASS: wp3d D2b glow+step
+```
 
-### D2b?????
-
-- VER `0x00010006`?Glow 4-?? + STEP_P?life-- / vel?
-- ???`PASS: wp3d D2b glow+step`
-
-### D2b?????????
-
-- VER `0x00010006`??Glow 4-???? + STEP_P??life-- / vel??
-- ???`PASS: wp3d D2b glow+step`
-
+??? **D3**?????/?? + ?? Alive/? slab?
