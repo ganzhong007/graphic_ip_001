@@ -181,6 +181,17 @@ letter_eval=7 hw_letter=7 a8/rgb bad=0
 PASS: font_vec P2e freetype LETTER
 ```
 
+### P2f：layer blend + RAM FB
+
+`metrics` 缩放定位 → IP A8 → `lv_draw_sw_blend` 进 LVGL layer；`vg,ram-fb` 替换 `dummy-dc`。  
+见 [`docs/p2f_layer_blend_fb_计划.md`](docs/p2f_layer_blend_fb_计划.md)。物理 Mini-DP 需后续开 PS DP。
+
+```
+eval letter=1 any=2 hw=1 blend=1
+fb nonzero=210 redish=210
+PASS: font_vec P2f layer blend FB
+```
+
 ---
 
 ## Verdict
@@ -420,6 +431,6 @@ With TF-A: tick works; `irq_count=1` on `START|IRQ_EN`.
 
 ## Next steps
 
-1. ~~Zephyr / TF-A / PL IRQ / P0–P1e / P2a–P2e FreeType LETTER~~ **DONE**.  
+1. ~~Zephyr / TF-A / PL IRQ / P0–P2f（layer blend + RAM FB）~~ **DONE**.  
 2. Optionally rebuild FSBL from current XSA for SD/`BOOT.BIN`.  
-3. Optional next: 真显示屏 / 更大字库 / 定位缩放 blend 进 LVGL layer。
+3. Optional next: 物理 DP/LCD、多字串、字库裁剪。

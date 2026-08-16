@@ -45,6 +45,19 @@ typedef struct {
 	int flip_y;
 } font_vec_ft_outline_xform_t;
 
+/**
+ * LVGL FreeType metric placement into a glyph box mask [0..box_w)×[0..box_h).
+ * scale_f26 = lv_freetype_outline_get_scale(font) = (size<<6)/ref_size.
+ * ofs_x / ofs_y / box_h match lv_font_glyph_dsc_t.
+ */
+typedef struct {
+	uint32_t box_w;
+	uint32_t box_h;
+	uint32_t scale_f26;
+	int32_t ofs_x;
+	int32_t ofs_y;
+} font_vec_ft_outline_metrics_t;
+
 /** Growable F26.6 event list used as lv_freetype outline cache object. */
 typedef struct {
 	font_vec_ft_outline_event_t *ev;
@@ -68,6 +81,16 @@ int font_vec_ft_outline_to_segs(const font_vec_ft_outline_event_t *ev,
 				unsigned max_segs,
 				const font_vec_ft_outline_xform_t *xf,
 				unsigned *out_seg_n);
+
+/**
+ * Convert using LVGL FT metrics (scale + ofs into box). Prefer this for
+ * LETTER draw into letter_coords.
+ */
+int font_vec_ft_outline_to_segs_metrics(const font_vec_ft_outline_event_t *ev,
+					unsigned ev_n, font_vec_seg_t *segs,
+					unsigned max_segs,
+					const font_vec_ft_outline_metrics_t *m,
+					unsigned *out_seg_n);
 
 /**
  * NotoSansSC-Regular 'A' @ ref_size=128 (LVGL test_freetype_outline.c),

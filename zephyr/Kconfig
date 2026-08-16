@@ -2,5 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 rsource "drivers/misc/font_vec_ip/Kconfig"
+rsource "drivers/misc/wp3d_render_ip/Kconfig"
 rsource "lib/font_vec_draw/Kconfig"
 rsource "lib/freetype/Kconfig"
+rsource "drivers/display/Kconfig"

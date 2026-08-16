@@ -1,0 +1,209 @@
+#include <zephyr/kernel.h>
+#include <zephyr/device.h>
+#include <zephyr/sys/printk.h>
+#include <zephyr/cache.h>
+#include <string.h>
+
+#include <wp3d_render_ip.h>
+#include <wp3d_regs.h>
+#include <wp3d_types.h>
+
+#define WP3D_NODE DT_NODELABEL(wp3d)
+#define FB_W 64u
+#define FB_H 64u
+#define D0C_FRAMES 120u
+#define D0C_HZ 120u
+
+static uint32_t s_fb[FB_W * FB_H] __aligned(64);
+static wp3d_vertex_t s_vtx[8] __aligned(64);
+static wp3d_edge_t s_edge[8] __aligned(64);
+static wp3d_particle_t s_prt[4] __aligned(64);
+
+static uint64_t ptr_to_pa(const void *p)
+{
+	return (uint64_t)k_mem_phys_addr(p);
+}
+
+static void fill_scene_d0(void)
+{
+	s_vtx[0] = (wp3d_vertex_t){ .x = 8 << 8, .y = 8 << 8, .z = 0, .pad = 0 };
+	s_vtx[1] = (wp3d_vertex_t){ .x = 56 << 8, .y = 8 << 8, .z = 40 << 8, .pad = 0 };
+	s_vtx[2] = (wp3d_vertex_t){ .x = 56 << 8, .y = 56 << 8, .z = 80 << 8, .pad = 0 };
+	s_vtx[3] = (wp3d_vertex_t){ .x = 8 << 8, .y = 56 << 8, .z = 120 << 8, .pad = 0 };
+	s_edge[0] = WP3D_EDGE_PACK(0, 1);
+	s_edge[1] = WP3D_EDGE_PACK(1, 2);
+	s_edge[2] = WP3D_EDGE_PACK(2, 3);
+	s_edge[3] = WP3D_EDGE_PACK(3, 0);
+
+	memset(s_prt, 0, sizeof(s_prt));
+	s_prt[0] = (wp3d_particle_t){ .x = 32 << 8, .y = 32 << 8, .z = 0,
+				      .life = 255, .size_seed = 1 };
+	s_prt[1] = (wp3d_particle_t){ .x = 16 << 8, .y = 48 << 8, .z = 200 << 8,
+				      .life = 200, .size_seed = 1 };
+}
+
+static void fill_scene_d1(void)
+{
+	fill_scene_d0();
+	/* Fully off-screen edge → frustum drop */
+	s_vtx[4] = (wp3d_vertex_t){ .x = 200 << 8, .y = 200 << 8, .z = 0, .pad = 0 };
+	s_vtx[5] = (wp3d_vertex_t){ .x = 210 << 8, .y = 210 << 8, .z = 10 << 8, .pad = 0 };
+	s_edge[4] = WP3D_EDGE_PACK(4, 5);
+	/* Larger sprites (size_seed low nibble = size) */
+	s_prt[0].size_seed = 3;
+	s_prt[1].size_seed = 4;
+	s_prt[2] = (wp3d_particle_t){ .x = 40 << 8, .y = 20 << 8, .z = 90 << 8,
+				      .life = 255, .size_seed = 2 };
+}
+
+static void flush_bufs(void)
+{
+	sys_cache_data_flush_range(s_vtx, sizeof(s_vtx));
+	sys_cache_data_flush_range(s_edge, sizeof(s_edge));
+	sys_cache_data_flush_range(s_prt, sizeof(s_prt));
+	sys_cache_data_flush_range(s_fb, sizeof(s_fb));
+}
+
+static void make_job(struct wp3d_job *job, uint32_t vtx_n, uint32_t edge_n,
+		     uint32_t prt_n)
+{
+	memset(job, 0, sizeof(*job));
+	job->dst_pa = ptr_to_pa(s_fb);
+	job->dst_stride = FB_W * 4u;
+	job->dst_cf = WP3D_CF_ARGB8888;
+	job->dst_w = FB_W;
+	job->dst_h = FB_H;
+	job->disp_mode = WP3D_MODE_COLOR_24BIT;
+	job->vtx_pa = ptr_to_pa(s_vtx);
+	job->vtx_count = vtx_n;
+	job->edge_pa = ptr_to_pa(s_edge);
+	job->edge_count = edge_n;
+	job->wire_quota = edge_n;
+	job->prt_pa = ptr_to_pa(s_prt);
+	job->prt_capacity = prt_n;
+	job->prt_quota = prt_n;
+}
+
+static uint32_t count_nonzero(void)
+{
+	uint32_t i, n = 0;
+
+	sys_cache_data_invd_range(s_fb, sizeof(s_fb));
+	for (i = 0; i < FB_W * FB_H; i++) {
+		if (s_fb[i] & 0x00ffffffu) {
+			n++;
+		}
+	}
+	return n;
+}
+
+int main(void)
+{
+	const struct device *dev = DEVICE_DT_GET(WP3D_NODE);
+	struct wp3d_job job;
+	uint32_t id, ver, st, wf, pt, pix, drop, nonzero;
+	uint32_t overruns = 0, max_perf = 0;
+	int64_t t0, t1;
+	int ret;
+
+	printk("*** wp3d probe (D2a hollowz) ***\n");
+	k_msleep(50);
+
+	if (!device_is_ready(dev)) {
+		printk("FAIL: wp3d not ready\n");
+		return 0;
+	}
+
+	id = wp3d_ip_read_id(dev);
+	ver = wp3d_ip_read_ver(dev);
+	printk("ID=%08x VER=%08x\n", id, ver);
+	if (id != WP3D_ID_VALUE || ver != WP3D_VER_D2A) {
+		printk("FAIL: bad ID/VER (need %08x)\n", WP3D_VER_D2A);
+		return 0;
+	}
+
+	/* ---- D0b ---- */
+	fill_scene_d0();
+	memset(s_fb, 0, sizeof(s_fb));
+	flush_bufs();
+	make_job(&job, 4, 4, 4);
+	ret = wp3d_ip_run_poll(dev, &job, K_MSEC(5000));
+	st = wp3d_ip_read_status(dev);
+	nonzero = count_nonzero();
+	wf = wp3d_ip_read_stat(dev, WP3D_REG_STAT_WF_DONE);
+	pt = wp3d_ip_read_stat(dev, WP3D_REG_STAT_PT_DONE);
+	pix = wp3d_ip_read_stat(dev, WP3D_REG_STAT_PIX_WRITES);
+	printk("D0b ret=%d st=%08x wf=%u pt=%u pix=%u nz=%u\n", ret, st, wf, pt,
+	       pix, nonzero);
+	if (!(ret == 0 && (st & WP3D_STATUS_DONE) && nonzero > 10u)) {
+		printk("FAIL: wp3d D0b\n");
+		return 0;
+	}
+	printk("PASS: wp3d dual wire+particle D0b\n");
+
+	/* ---- D0c (shorter: 60 frames) ---- */
+	memset(s_fb, 0, sizeof(s_fb));
+	flush_bufs();
+	t0 = k_uptime_get();
+	ret = wp3d_ip_run_hz(dev, &job, 60u, D0C_HZ, &overruns, &max_perf);
+	t1 = k_uptime_get();
+	st = wp3d_ip_read_status(dev);
+	printk("D0c frames=60 ov=%u max_perf=%u elapsed_ms=%lld st=%08x\n",
+	       overruns, max_perf, (long long)(t1 - t0), st);
+	if (ret < 0 || overruns != 0u || (t1 - t0) < 400 || (t1 - t0) > 800) {
+		printk("FAIL: wp3d D0c\n");
+		return 0;
+	}
+	printk("PASS: wp3d D0c 120Hz no overrun\n");
+
+	/* ---- D1a: frustum drop + particle sprites ---- */
+	fill_scene_d1();
+	memset(s_fb, 0, sizeof(s_fb));
+	flush_bufs();
+	make_job(&job, 6, 5, 4);
+	ret = wp3d_ip_run_poll(dev, &job, K_MSEC(5000));
+	st = wp3d_ip_read_status(dev);
+	nonzero = count_nonzero();
+	wf = wp3d_ip_read_stat(dev, WP3D_REG_STAT_WF_DONE);
+	drop = wp3d_ip_read_stat(dev, WP3D_REG_STAT_WF_DROP);
+	pt = wp3d_ip_read_stat(dev, WP3D_REG_STAT_PT_DONE);
+	pix = wp3d_ip_read_stat(dev, WP3D_REG_STAT_PIX_WRITES);
+	printk("D1a ret=%d st=%08x wf=%u drop=%u pt=%u pix=%u nz=%u\n", ret, st,
+	       wf, drop, pt, pix, nonzero);
+
+	if (!(ret == 0 && (st & WP3D_STATUS_DONE) && drop >= 1u && pix >= 200u &&
+	      nonzero > 50u)) {
+		printk("FAIL: wp3d D1 drop=%u pix=%u nz=%u\n", drop, pix, nonzero);
+		return 0;
+	}
+	printk("PASS: wp3d D1 frustum+size\n");
+
+	/* ---- D2a: Hollow-Z + Point-Z ---- */
+	fill_scene_d0();
+	/* Far edge (both z high) + far particle */
+	s_vtx[0].z = 200 << 8;
+	s_vtx[1].z = 210 << 8;
+	s_prt[1].z = 220 << 8;
+	s_prt[1].life = 255;
+	memset(s_fb, 0, sizeof(s_fb));
+	flush_bufs();
+	make_job(&job, 4, 4, 4);
+	job.depth_fog = 100u; /* kill when z[15:8] >= 100 */
+	job.flags = WP3D_FLAG_HOLLOW_Z_EN | WP3D_FLAG_POINT_Z_EN;
+	ret = wp3d_ip_run_poll(dev, &job, K_MSEC(5000));
+	st = wp3d_ip_read_status(dev);
+	drop = wp3d_ip_read_stat(dev, WP3D_REG_STAT_WF_DROP);
+	{
+		uint32_t pdrop = wp3d_ip_read_stat(dev, WP3D_REG_STAT_PT_DROP);
+
+		pix = wp3d_ip_read_stat(dev, WP3D_REG_STAT_PIX_WRITES);
+		printk("D2a ret=%d st=%08x wf_drop=%u pt_drop=%u pix=%u\n", ret, st,
+		       drop, pdrop, pix);
+		if (ret == 0 && (st & WP3D_STATUS_DONE) && drop >= 1u && pdrop >= 1u) {
+			printk("PASS: wp3d D2 hollowz\n");
+		} else {
+			printk("FAIL: wp3d D2 wf_drop=%u pt_drop=%u\n", drop, pdrop);
+		}
+	}
+	return 0;
+}

@@ -10,6 +10,8 @@
 #include <lvgl.h>
 #include <draw/lv_draw_private.h>
 #include <draw/lv_draw_label_private.h>
+#include <draw/sw/blend/lv_draw_sw_blend.h>
+#include <draw/sw/blend/lv_draw_sw_blend_private.h>
 #include <libs/freetype/lv_freetype.h>
 #include <libs/freetype/lv_freetype_private.h>
 
@@ -21,9 +23,9 @@
 
 #define DRAW_UNIT_ID_VFONT 0x56
 #define FONT_VEC_NODE DT_NODELABEL(font_vec)
-#define MASK_MAX 32u
+#define MASK_MAX 64u
 #define FLAT_TOL 0x40u
-#define SEG_MAX 48u
+#define SEG_MAX 64u
 
 typedef struct {
 	lv_draw_unit_t base;
@@ -32,6 +34,7 @@ typedef struct {
 static uint32_t letter_eval_cnt;
 static uint32_t any_eval_cnt;
 static uint32_t hw_letter_cnt;
+static uint32_t layer_blend_cnt;
 static font_vec_lv_unit_t *s_unit;
 static uint8_t s_mask[MASK_MAX * MASK_MAX] __aligned(64);
 static font_vec_seg_t s_segs[SEG_MAX] __aligned(64);
@@ -77,28 +80,46 @@ static void freetype_outline_event_cb(lv_event_t *e)
 	}
 }
 
-static int path_to_mask(const font_vec_ft_outline_path_t *path, uint8_t *mask,
-			uint32_t w, uint32_t h)
+static void mask_sanitize(uint8_t *mask, uint32_t n)
+{
+	uint32_t i;
+
+	for (i = 0; i < n; i++) {
+		if (mask[i] == FONT_VEC_A8_UNINIT) {
+			mask[i] = 0;
+		}
+	}
+}
+
+static int path_to_mask_metrics(const font_vec_ft_outline_path_t *path,
+				const lv_font_t *font,
+				const lv_font_glyph_dsc_t *g, uint8_t *mask,
+				uint32_t w, uint32_t h)
 {
 	const struct device *dev = DEVICE_DT_GET(FONT_VEC_NODE);
-	font_vec_ft_outline_xform_t xf = {
-		.dst_w = w,
-		.dst_h = h,
-		.margin = 2u,
-		.flip_y = 1,
-	};
+	font_vec_ft_outline_metrics_t m;
 	unsigned seg_n = 0;
 	int ret;
 
-	if (path == NULL || path->ev == NULL || path->n == 0u || mask == NULL) {
+	if (path == NULL || path->ev == NULL || path->n == 0u || mask == NULL ||
+	    font == NULL || g == NULL) {
 		return -EINVAL;
 	}
 	if (!device_is_ready(dev)) {
 		return -ENODEV;
 	}
+	if (w == 0u || h == 0u || w > MASK_MAX || h > MASK_MAX) {
+		return -EINVAL;
+	}
 
-	ret = font_vec_ft_outline_to_segs(path->ev, path->n, s_segs, SEG_MAX, &xf,
-					  &seg_n);
+	m.box_w = w;
+	m.box_h = h;
+	m.scale_f26 = lv_freetype_outline_get_scale(font);
+	m.ofs_x = g->ofs_x;
+	m.ofs_y = g->ofs_y;
+
+	ret = font_vec_ft_outline_to_segs_metrics(path->ev, path->n, s_segs,
+						  SEG_MAX, &m, &seg_n);
 	if (ret != 0 || seg_n == 0u) {
 		return (ret != 0) ? ret : -EINVAL;
 	}
@@ -108,6 +129,7 @@ static int path_to_mask(const font_vec_ft_outline_path_t *path, uint8_t *mask,
 			       0xff, FLAT_TOL, K_MSEC(8000));
 	if (ret == 0) {
 		hw_letter_cnt++;
+		mask_sanitize(mask, w * h);
 	}
 	return ret;
 }
@@ -115,21 +137,55 @@ static int path_to_mask(const font_vec_ft_outline_path_t *path, uint8_t *mask,
 static void draw_letter_cb(lv_draw_task_t *t, lv_draw_glyph_dsc_t *glyph_dsc,
 			   lv_draw_fill_dsc_t *fill_dsc, const lv_area_t *fill_area)
 {
-	ARG_UNUSED(t);
+	const font_vec_ft_outline_path_t *path;
+	const lv_font_t *font;
+	lv_draw_sw_blend_dsc_t blend;
+	lv_area_t mask_area;
+	uint32_t w, h;
+	int ret;
+
 	ARG_UNUSED(fill_dsc);
 	ARG_UNUSED(fill_area);
 
-	if (glyph_dsc == NULL) {
+	if (glyph_dsc == NULL || glyph_dsc->g == NULL ||
+	    glyph_dsc->letter_coords == NULL) {
 		return;
 	}
 	if (glyph_dsc->format != LV_FONT_GLYPH_FORMAT_VECTOR) {
 		return;
 	}
-	if (glyph_dsc->glyph_data == NULL) {
+	path = glyph_dsc->glyph_data;
+	if (path == NULL) {
 		return;
 	}
 
-	(void)path_to_mask(glyph_dsc->glyph_data, s_mask, MASK_MAX, MASK_MAX);
+	font = glyph_dsc->g->resolved_font;
+	if (font == NULL || !lv_freetype_is_outline_font(font)) {
+		return;
+	}
+
+	w = (uint32_t)glyph_dsc->g->box_w;
+	h = (uint32_t)glyph_dsc->g->box_h;
+	if (w == 0u || h == 0u || w > MASK_MAX || h > MASK_MAX) {
+		return;
+	}
+
+	ret = path_to_mask_metrics(path, font, glyph_dsc->g, s_mask, w, h);
+	if (ret != 0) {
+		return;
+	}
+
+	mask_area = *glyph_dsc->letter_coords;
+	memset(&blend, 0, sizeof(blend));
+	blend.color = glyph_dsc->color;
+	blend.opa = glyph_dsc->opa;
+	blend.mask_buf = s_mask;
+	blend.mask_area = &mask_area;
+	blend.mask_stride = w;
+	blend.blend_area = glyph_dsc->letter_coords;
+	blend.mask_res = LV_DRAW_SW_MASK_RES_CHANGED;
+	lv_draw_sw_blend(t, &blend);
+	layer_blend_cnt++;
 }
 
 static bool task_is_outline_text(lv_draw_task_t *task)
@@ -239,6 +295,7 @@ int font_vec_lv_draw_unit_init(void)
 	letter_eval_cnt = 0;
 	any_eval_cnt = 0;
 	hw_letter_cnt = 0;
+	layer_blend_cnt = 0;
 	return 0;
 }
 
@@ -255,4 +312,9 @@ uint32_t font_vec_lv_draw_any_eval_count(void)
 uint32_t font_vec_lv_draw_hw_letter_count(void)
 {
 	return hw_letter_cnt;
+}
+
+uint32_t font_vec_lv_draw_layer_blend_count(void)
+{
+	return layer_blend_cnt;
 }

@@ -332,3 +332,150 @@ int font_vec_ft_outline_to_segs(const font_vec_ft_outline_event_t *ev,
 	*out_seg_n = n;
 	return 0;
 }
+
+static int16_t clamp_i16(int64_t t)
+{
+	if (t > 32767) {
+		t = 32767;
+	}
+	if (t < -32768) {
+		t = -32768;
+	}
+	return (int16_t)t;
+}
+
+/* pixel_q88 = x_f26 * scale_f26 / 16; mask = pixel - ofs (VG-Lite aligned). */
+static int16_t map_metric_x(int32_t x_f26, uint32_t scale_f26, int32_t ofs_x)
+{
+	int64_t q88 = ((int64_t)x_f26 * (int64_t)scale_f26) / 16;
+
+	q88 -= (int64_t)ofs_x << 8;
+	return clamp_i16(q88);
+}
+
+static int16_t map_metric_y(int32_t y_f26, uint32_t scale_f26, int32_t box_h,
+			    int32_t ofs_y)
+{
+	int64_t py = ((int64_t)y_f26 * (int64_t)scale_f26) / 16;
+	int64_t q88 = ((int64_t)(box_h + ofs_y) << 8) - py;
+
+	return clamp_i16(q88);
+}
+
+int font_vec_ft_outline_to_segs_metrics(const font_vec_ft_outline_event_t *ev,
+					unsigned ev_n, font_vec_seg_t *segs,
+					unsigned max_segs,
+					const font_vec_ft_outline_metrics_t *m,
+					unsigned *out_seg_n)
+{
+	unsigned i, n = 0;
+	int in_contour = 0;
+	int ret;
+
+	if (ev == NULL || segs == NULL || m == NULL || out_seg_n == NULL ||
+	    m->box_w == 0u || m->box_h == 0u || m->scale_f26 == 0u) {
+		return -EINVAL;
+	}
+
+	for (i = 0; i < ev_n; i++) {
+		const font_vec_ft_outline_event_t *e = &ev[i];
+		int16_t x0, y0, x1, y1, x2, y2;
+
+		switch (e->type) {
+		case FONT_VEC_FT_OUTLINE_MOVE_TO:
+			if (in_contour) {
+				ret = push_seg(segs, max_segs, &n,
+					       FONT_VEC_OP_CLOSE, 0, 0, 0, 0, 0,
+					       0);
+				if (ret != 0) {
+					return ret;
+				}
+			}
+			x0 = map_metric_x(e->to.x, m->scale_f26, m->ofs_x);
+			y0 = map_metric_y(e->to.y, m->scale_f26, (int32_t)m->box_h,
+					  m->ofs_y);
+			ret = push_seg(segs, max_segs, &n, FONT_VEC_OP_MOVE, x0,
+				       y0, 0, 0, 0, 0);
+			if (ret != 0) {
+				return ret;
+			}
+			in_contour = 1;
+			break;
+		case FONT_VEC_FT_OUTLINE_LINE_TO:
+			x0 = map_metric_x(e->to.x, m->scale_f26, m->ofs_x);
+			y0 = map_metric_y(e->to.y, m->scale_f26, (int32_t)m->box_h,
+					  m->ofs_y);
+			ret = push_seg(segs, max_segs, &n, FONT_VEC_OP_LINE, x0,
+				       y0, 0, 0, 0, 0);
+			if (ret != 0) {
+				return ret;
+			}
+			in_contour = 1;
+			break;
+		case FONT_VEC_FT_OUTLINE_CONIC_TO:
+			x1 = map_metric_x(e->control1.x, m->scale_f26, m->ofs_x);
+			y1 = map_metric_y(e->control1.y, m->scale_f26,
+					  (int32_t)m->box_h, m->ofs_y);
+			x0 = map_metric_x(e->to.x, m->scale_f26, m->ofs_x);
+			y0 = map_metric_y(e->to.y, m->scale_f26, (int32_t)m->box_h,
+					  m->ofs_y);
+			ret = push_seg(segs, max_segs, &n, FONT_VEC_OP_QUAD, x0,
+				       y0, x1, y1, 0, 0);
+			if (ret != 0) {
+				return ret;
+			}
+			in_contour = 1;
+			break;
+		case FONT_VEC_FT_OUTLINE_CUBIC_TO:
+			x1 = map_metric_x(e->control1.x, m->scale_f26, m->ofs_x);
+			y1 = map_metric_y(e->control1.y, m->scale_f26,
+					  (int32_t)m->box_h, m->ofs_y);
+			x2 = map_metric_x(e->control2.x, m->scale_f26, m->ofs_x);
+			y2 = map_metric_y(e->control2.y, m->scale_f26,
+					  (int32_t)m->box_h, m->ofs_y);
+			x0 = map_metric_x(e->to.x, m->scale_f26, m->ofs_x);
+			y0 = map_metric_y(e->to.y, m->scale_f26, (int32_t)m->box_h,
+					  m->ofs_y);
+			ret = push_seg(segs, max_segs, &n, FONT_VEC_OP_CUBIC, x0,
+				       y0, x1, y1, x2, y2);
+			if (ret != 0) {
+				return ret;
+			}
+			in_contour = 1;
+			break;
+		case FONT_VEC_FT_OUTLINE_END:
+			if (in_contour) {
+				ret = push_seg(segs, max_segs, &n,
+					       FONT_VEC_OP_CLOSE, 0, 0, 0, 0, 0,
+					       0);
+				if (ret != 0) {
+					return ret;
+				}
+				in_contour = 0;
+			}
+			ret = push_seg(segs, max_segs, &n, FONT_VEC_OP_END, 0, 0,
+				       0, 0, 0, 0);
+			if (ret != 0) {
+				return ret;
+			}
+			*out_seg_n = n;
+			return 0;
+		default:
+			return -EINVAL;
+		}
+	}
+
+	if (in_contour) {
+		ret = push_seg(segs, max_segs, &n, FONT_VEC_OP_CLOSE, 0, 0, 0, 0,
+			       0, 0);
+		if (ret != 0) {
+			return ret;
+		}
+	}
+	ret = push_seg(segs, max_segs, &n, FONT_VEC_OP_END, 0, 0, 0, 0, 0, 0);
+	if (ret != 0) {
+		return ret;
+	}
+	*out_seg_n = n;
+	return 0;
+}

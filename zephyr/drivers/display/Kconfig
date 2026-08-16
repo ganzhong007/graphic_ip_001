@@ -1,0 +1,11 @@
+# Copyright (c) 2026
+# SPDX-License-Identifier: Apache-2.0
+
+config FONT_VEC_RAM_FB
+	bool "DDR RAM framebuffer display (vg,ram-fb)"
+	default y
+	depends on DT_HAS_VG_RAM_FB_ENABLED
+	select DISPLAY
+	help
+	  Software framebuffer that retains pixels for LVGL flush.
+	  Physical Mini-DP/HDMI can later DMA from this buffer.

@@ -23,6 +23,9 @@ uint32_t font_vec_lv_draw_any_eval_count(void);
 /** VECTOR glyphs rasterized via Font Vector IP (dispatch path). */
 uint32_t font_vec_lv_draw_hw_letter_count(void);
 
+/** Successful A8→layer blends via lv_draw_sw_blend. */
+uint32_t font_vec_lv_draw_layer_blend_count(void);
+
 #ifdef __cplusplus
 }
 #endif

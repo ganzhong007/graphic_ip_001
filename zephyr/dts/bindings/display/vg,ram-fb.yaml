@@ -1,0 +1,17 @@
+# Copyright (c) 2026
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  DDR-backed framebuffer display for LVGL (holds pixels; DP/LCD can DMA later).
+
+compatible: "vg,ram-fb"
+
+include: display-controller.yaml
+
+properties:
+  height:
+    type: int
+    required: true
+  width:
+    type: int
+    required: true

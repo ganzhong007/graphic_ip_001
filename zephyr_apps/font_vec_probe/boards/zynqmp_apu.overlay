@@ -1,18 +1,19 @@
 /*
  * Font Vector IP on ATK-MPSoC (ZU15EG) — PL @ 0x80010000 via HPM0_LPD.
- * Dummy display for LVGL (no panel yet).
+ * DDR RAM framebuffer display (holds LVGL pixels; DP TX later).
  */
 #include <zephyr/dt-bindings/interrupt-controller/arm-gic.h>
 
 / {
 	chosen {
-		zephyr,display = &dummy_dc;
+		zephyr,display = &ram_fb;
 	};
 
-	dummy_dc: dummy_dc {
-		compatible = "zephyr,dummy-dc";
-		height = <64>;
-		width = <64>;
+	ram_fb: ram_fb {
+		compatible = "vg,ram-fb";
+		width = <320>;
+		height = <240>;
+		status = "okay";
 	};
 };
 
