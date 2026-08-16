@@ -1,0 +1,18 @@
+# Copyright (c) 2026
+# SPDX-License-Identifier: Apache-2.0
+
+config FONT_VEC_DRAW
+	bool "Font Vector draw_buf helpers (A8 IP + soft blend)"
+	depends on FONT_VEC_IP
+	default y if FONT_VEC_IP
+	help
+	  Helpers that raster via Font Vector IP into A8 and soft-blend
+	  onto RGB565 (P2 LVGL-style CPU path).
+
+config FONT_VEC_LVGL_DRAW_UNIT
+	bool "Register Font Vector as LVGL draw unit"
+	depends on LVGL && FONT_VEC_DRAW
+	select LV_USE_PRIVATE_API
+	default y if LVGL
+	help
+	  Hooks evaluate/dispatch into LVGL 9 draw pipeline (P2c).

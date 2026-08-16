@@ -1,0 +1,9 @@
+# Copyright (c) 2026
+# SPDX-License-Identifier: Apache-2.0
+
+config FONT_VEC_IP
+	bool "Font Vector IP driver"
+	default y
+	depends on DT_HAS_VG_FONT_VEC_IP_ENABLED
+	help
+	  Zephyr driver for PL Font Vector rasterizer (AXI-Lite + IRQ).

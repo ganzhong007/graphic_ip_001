@@ -1,0 +1,27 @@
+/*
+ * Font Vector IP on ATK-MPSoC (ZU15EG) — PL @ 0x80010000 via HPM0_LPD.
+ * Dummy display for LVGL (no panel yet).
+ */
+#include <zephyr/dt-bindings/interrupt-controller/arm-gic.h>
+
+/ {
+	chosen {
+		zephyr,display = &dummy_dc;
+	};
+
+	dummy_dc: dummy_dc {
+		compatible = "zephyr,dummy-dc";
+		height = <64>;
+		width = <64>;
+	};
+};
+
+&soc {
+	font_vec: font-vec@80010000 {
+		compatible = "vg,font-vec-ip";
+		reg = <0x0 0x80010000 0x0 0x10000>;
+		interrupt-parent = <&gic>;
+		interrupts = <GIC_SPI 89 IRQ_TYPE_LEVEL IRQ_DEFAULT_PRIORITY>;
+		status = "okay";
+	};
+};

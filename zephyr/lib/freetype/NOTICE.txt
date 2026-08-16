@@ -1,0 +1,2 @@
+FreeType 2.14.3 (slim) vendored under src/ for LVGL on Zephyr.
+See https://freetype.org/ ¡ª FTL / GPLv2 dual license.

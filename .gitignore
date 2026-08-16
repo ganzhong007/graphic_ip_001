@@ -1,0 +1,39 @@
+# Build / tool artifacts
+.Xil/
+xsim.dir/
+*.log
+*.pb
+*.jou
+*.str
+*.wdb
+**/__pycache__/
+*.pyc
+
+# Vivado project worktrees & large generated bitstreams (keep scripts + hw/ip_repo sources)
+vivado_font_vec/
+*.bit
+*.xsa
+*.hdf
+
+# Local reference copies / vendor trees not part of this milestone
+ref_atk_1_led/
+ref_atk_custom_ip/
+tools/
+boot/
+ZU15EG_FontVector_IP_Design.files/
+
+# Flash / probe runtime outputs
+zephyr_atk_mpsoc_out/
+**/build_font_vec_probe/
+
+# Editor / OS
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+Desktop.ini
+~$*
+
+# Optional: keep TTF; regenerate C array with scripts/gen_roboto_c.py
+# (C array is large; prefer TTF + generator in repo)
+zephyr_apps/font_vec_probe/src/roboto_regular_ttf.c

@@ -1,0 +1,12 @@
+# Copyright (c) 2026
+# SPDX-License-Identifier: Apache-2.0
+
+# Slim FreeType for LVGL (excludes ftsystem.c — use LV_FREETYPE_USE_LVGL_PORT).
+
+config FONT_VEC_FREETYPE
+	bool "Vendor FreeType library for LVGL"
+	depends on LVGL
+	default y if LV_USE_FREETYPE
+	help
+	  Build a slim FreeType subset under vg_font and link it so
+	  CONFIG_LV_USE_FREETYPE can resolve ft2build.h / lib symbols.
