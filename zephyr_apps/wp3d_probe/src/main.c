@@ -106,7 +106,7 @@ int main(void)
 	int64_t t0, t1;
 	int ret;
 
-	printk("*** wp3d probe (D2b glow+step) ***\n");
+	printk("*** wp3d probe (D3a dirty+dedup+slab) ***\n");
 	k_msleep(50);
 
 	if (!device_is_ready(dev)) {
@@ -117,8 +117,8 @@ int main(void)
 	id = wp3d_ip_read_id(dev);
 	ver = wp3d_ip_read_ver(dev);
 	printk("ID=%08x VER=%08x\n", id, ver);
-	if (id != WP3D_ID_VALUE || ver != WP3D_VER_D2B) {
-		printk("FAIL: bad ID/VER (need %08x)\n", WP3D_VER_D2B);
+	if (id != WP3D_ID_VALUE || ver != WP3D_VER_D3A) {
+		printk("FAIL: bad ID/VER (need %08x)\n", WP3D_VER_D3A);
 		return 0;
 	}
 
@@ -219,12 +219,40 @@ int main(void)
 
 		printk("D2b ret=%d pix=%u nz=%u pt_drop=%u\n", ret, pix, nonzero,
 		       pdrop);
-		/* Glow multiplies wire pixels; STEP kills life=1 particle */
-		if (ret == 0 && (st & WP3D_STATUS_DONE) && pix >= 400u &&
-		    pdrop >= 1u) {
-			printk("PASS: wp3d D2b glow+step\n");
-		} else {
+		if (!(ret == 0 && (st & WP3D_STATUS_DONE) && pix >= 400u &&
+		      pdrop >= 1u)) {
 			printk("FAIL: wp3d D2b pix=%u pt_drop=%u\n", pix, pdrop);
+			return 0;
+		}
+	}
+	printk("PASS: wp3d D2b glow+step\n");
+
+	/* ---- D3a: dirty edge + undirected dedup + particle slab ---- */
+	fill_scene_d0();
+	s_edge[4] = WP3D_EDGE_PACK(0, 1); /* duplicate of edge 0 */
+	s_prt[0].life = 255;
+	s_prt[1].life = 255;
+	s_prt[1].z = 0;
+	memset(s_fb, 0, sizeof(s_fb));
+	flush_bufs();
+	make_job(&job, 4, 5, 4);
+	job.edge_dirty = 0x17u; /* bits 0,1,2,4 — skip edge 3 (dirty miss) */
+	job.slab_mask0 = 0x1u;  /* only particle 0 */
+	ret = wp3d_ip_run_poll(dev, &job, K_MSEC(5000));
+	st = wp3d_ip_read_status(dev);
+	drop = wp3d_ip_read_stat(dev, WP3D_REG_STAT_WF_DROP);
+	{
+		uint32_t pdrop = wp3d_ip_read_stat(dev, WP3D_REG_STAT_PT_DROP);
+
+		printk("D3a ret=%d wf_drop=%u pt_drop=%u st=%08x\n", ret, drop,
+		       pdrop, st);
+		/* dirty skip edge3 + dedup edge4 → wf_drop>=2; slab skips prt1 */
+		if (ret == 0 && (st & WP3D_STATUS_DONE) && drop >= 2u &&
+		    pdrop >= 1u) {
+			printk("PASS: wp3d D3 dirty+dedup+slab\n");
+		} else {
+			printk("FAIL: wp3d D3 wf_drop=%u pt_drop=%u\n", drop,
+			       pdrop);
 		}
 	}
 	return 0;

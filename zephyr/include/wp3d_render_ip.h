@@ -29,9 +29,11 @@ struct wp3d_job {
 	uint64_t edge_pa;
 	uint32_t edge_count;
 	uint32_t wire_quota;
+	uint32_t edge_dirty; /* 0=all; else bitN enables edge N */
 	uint64_t prt_pa;
 	uint32_t prt_capacity;
 	uint32_t prt_quota;
+	uint32_t slab_mask0; /* 0=all; else bitN enables particle N */
 };
 
 uint32_t wp3d_ip_read_id(const struct device *dev);

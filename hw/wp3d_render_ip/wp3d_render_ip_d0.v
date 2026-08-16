@@ -71,7 +71,7 @@ module wp3d_render_ip_d0 #(
 );
 
   localparam ID_VAL  = 32'h5750_3344; // 'WP3D'
-  localparam VER_VAL = 32'h0001_0006; // D2b: Glow-AA + STEP_P
+  localparam VER_VAL = 32'h0001_0007; // D3a: dirty edge + dedup + slab
 
   localparam CTRL_EN_WIRE     = 32'h010;
   localparam CTRL_EN_PARTICLE = 32'h020;
@@ -116,7 +116,7 @@ module wp3d_render_ip_d0 #(
   reg [31:0] r_m10, r_m11, r_m12, r_m13;
   reg [31:0] r_m20, r_m21, r_m22, r_m23;
   reg [31:0] r_vtx_lo, r_vtx_hi, r_vtx_count;
-  reg [31:0] r_edge_lo, r_edge_hi, r_edge_count, r_wire_quota;
+  reg [31:0] r_edge_lo, r_edge_hi, r_edge_count, r_wire_quota, r_edge_dirty;
   reg [31:0] r_prt_lo, r_prt_hi, r_prt_cap, r_prt_quota;
   reg [31:0] r_slab0, r_slab1, r_emit_cap, r_step_dt;
   reg [31:0] r_atw_yaw, r_atw_pitch, r_atw_max, r_atw_ctrl;
@@ -416,6 +416,7 @@ module wp3d_render_ip_d0 #(
         7'h44: axi_rdata <= r_edge_hi;
         7'h45: axi_rdata <= r_edge_count;
         7'h46: axi_rdata <= r_wire_quota;
+        7'h47: axi_rdata <= r_edge_dirty;
         7'h50: axi_rdata <= r_prt_lo;
         7'h51: axi_rdata <= r_prt_hi;
         7'h52: axi_rdata <= r_prt_cap;
@@ -457,6 +458,7 @@ module wp3d_render_ip_d0 #(
       r_m20 <= 0; r_m21 <= 0; r_m22 <= 32'h0001_0000; r_m23 <= 0;
       r_vtx_lo <= 0; r_vtx_hi <= 0; r_vtx_count <= 0;
       r_edge_lo <= 0; r_edge_hi <= 0; r_edge_count <= 0; r_wire_quota <= 32'd16;
+      r_edge_dirty <= 0;
       r_prt_lo <= 0; r_prt_hi <= 0; r_prt_cap <= 0; r_prt_quota <= 32'd16;
       r_slab0 <= 0; r_slab1 <= 0; r_emit_cap <= 32'd64; r_step_dt <= 1;
       r_atw_yaw <= 0; r_atw_pitch <= 0; r_atw_max <= 32'd32; r_atw_ctrl <= 0;
@@ -515,6 +517,7 @@ module wp3d_render_ip_d0 #(
           7'h44: r_edge_hi <= s_axi_wdata;
           7'h45: r_edge_count <= s_axi_wdata;
           7'h46: r_wire_quota <= s_axi_wdata;
+          7'h47: r_edge_dirty <= s_axi_wdata;
           7'h50: r_prt_lo <= s_axi_wdata;
           7'h51: r_prt_hi <= s_axi_wdata;
           7'h52: r_prt_cap <= s_axi_wdata;
@@ -755,10 +758,34 @@ module wp3d_render_ip_d0 #(
           end else if (run_wire && (wire_idx < wire_total) &&
                        (!run_prt || wire_turn || (prt_idx >= prt_total))) begin
             begin : pick_edge
-              reg [15:0] ei, ej;
+              reg [15:0] ei, ej, a, b, pi, pj, pa, pb;
+              reg        dirty_ok, dup;
+              integer    k;
               ei = edge_i[wire_idx][15:0];
               ej = edge_j[wire_idx][15:0];
-              if ((ei < vtx_loaded) && (ej < vtx_loaded)) begin
+              /* Dirty-edge mask: 0 = all dirty (compat); else bitN must be 1 */
+              dirty_ok = (r_edge_dirty == 32'd0) || r_edge_dirty[wire_idx];
+              /* Undirected dedup vs earlier edges in this frame */
+              dup = 1'b0;
+              a = (ei < ej) ? ei : ej;
+              b = (ei < ej) ? ej : ei;
+              for (k = 0; k < MAX_E; k = k + 1) begin
+                if ((k < wire_idx) && !dup) begin
+                  pi = edge_i[k[4:0]];
+                  pj = edge_j[k[4:0]];
+                  pa = (pi < pj) ? pi : pj;
+                  pb = (pi < pj) ? pj : pi;
+                  if ((pa == a) && (pb == b))
+                    dup = 1'b1;
+                end
+              end
+              if (!dirty_ok || dup) begin
+                wire_idx <= wire_idx + 5'd1;
+                r_stat_wf_done <= r_stat_wf_done + 32'd1;
+                r_stat_wf_drop <= r_stat_wf_drop + 32'd1;
+                if (run_prt)
+                  wire_turn <= 1'b1;
+              end else if ((ei < vtx_loaded) && (ej < vtx_loaded)) begin
                 m_state <= ST_WIRE_INIT;
               end else begin
                 wire_idx <= wire_idx + 5'd1;
@@ -769,7 +796,12 @@ module wp3d_render_ip_d0 #(
             end
           end else if (run_prt && (prt_idx < prt_total) &&
                        (!run_wire || !wire_turn || (wire_idx >= wire_total))) begin
-            if (prt_life[prt_idx] != 8'd0) begin
+            /* Slab mask: 0 = all alive/dirty; else require bitN */
+            if ((r_slab0 != 32'd0) && !r_slab0[prt_idx]) begin
+              prt_idx <= prt_idx + 5'd1;
+              r_stat_pt_done <= r_stat_pt_done + 32'd1;
+              r_stat_pt_drop <= r_stat_pt_drop + 32'd1;
+            end else if (prt_life[prt_idx] != 8'd0) begin
               if (r_flags[2] && (r_depth_fog[7:0] != 8'd0) &&
                   (prt_z[prt_idx][15:8] >= r_depth_fog[7:0])) begin
                 /* Point-Z kill */

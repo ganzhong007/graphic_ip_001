@@ -103,11 +103,13 @@ void wp3d_ip_load_job(const struct device *dev, const struct wp3d_job *job)
 	wp_write(dev, WP3D_REG_EDGE_COUNT, job->edge_count);
 	wp_write(dev, WP3D_REG_WIRE_QUOTA,
 		 job->wire_quota ? job->wire_quota : job->edge_count);
+	wp_write(dev, WP3D_REG_EDGE_DIRTY, job->edge_dirty);
 	wp_write(dev, WP3D_REG_PRT_LO, (uint32_t)(job->prt_pa & 0xffffffffu));
 	wp_write(dev, WP3D_REG_PRT_HI, (uint32_t)(job->prt_pa >> 32));
 	wp_write(dev, WP3D_REG_PRT_CAPACITY, job->prt_capacity);
 	wp_write(dev, WP3D_REG_PRT_QUOTA,
 		 job->prt_quota ? job->prt_quota : job->prt_capacity);
+	wp_write(dev, WP3D_REG_PRT_SLAB_MASK0, job->slab_mask0);
 }
 
 int wp3d_ip_start(const struct device *dev, uint32_t ctrl_extra)

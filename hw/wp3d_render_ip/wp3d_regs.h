@@ -9,12 +9,13 @@ extern "C" {
 #endif
 
 #define WP3D_ID_VALUE              0x57503344u /* 'WP3D' */
-#define WP3D_VER_D2B               0x00010006u /* D2b: Glow-AA + STEP_P */
-#define WP3D_VER_D2A               WP3D_VER_D2B
-#define WP3D_VER_D1A               WP3D_VER_D2B
-#define WP3D_VER_D0C               WP3D_VER_D2B
-#define WP3D_VER_D0B               WP3D_VER_D2B
-#define WP3D_VER_D0                WP3D_VER_D2B
+#define WP3D_VER_D3A               0x00010007u /* D3a: dirty edge + dedup + slab */
+#define WP3D_VER_D2B               WP3D_VER_D3A
+#define WP3D_VER_D2A               WP3D_VER_D3A
+#define WP3D_VER_D1A               WP3D_VER_D3A
+#define WP3D_VER_D0C               WP3D_VER_D3A
+#define WP3D_VER_D0B               WP3D_VER_D3A
+#define WP3D_VER_D0                WP3D_VER_D3A
 
 #define WP3D_REG_ID                0x000u
 #define WP3D_REG_VER               0x004u
@@ -60,6 +61,7 @@ extern "C" {
 #define WP3D_REG_EDGE_HI           0x110u
 #define WP3D_REG_EDGE_COUNT        0x114u
 #define WP3D_REG_WIRE_QUOTA        0x118u
+#define WP3D_REG_EDGE_DIRTY        0x11Cu
 
 #define WP3D_REG_PRT_LO            0x140u
 #define WP3D_REG_PRT_HI            0x144u
