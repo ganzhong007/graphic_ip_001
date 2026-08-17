@@ -106,7 +106,7 @@ int main(void)
 	int64_t t0, t1;
 	int ret;
 
-	printk("*** wp3d probe (D3a dirty+dedup+slab) ***\n");
+	printk("*** wp3d probe (D4a token+atw) ***\n");
 	k_msleep(50);
 
 	if (!device_is_ready(dev)) {
@@ -117,8 +117,8 @@ int main(void)
 	id = wp3d_ip_read_id(dev);
 	ver = wp3d_ip_read_ver(dev);
 	printk("ID=%08x VER=%08x\n", id, ver);
-	if (id != WP3D_ID_VALUE || ver != WP3D_VER_D3A) {
-		printk("FAIL: bad ID/VER (need %08x)\n", WP3D_VER_D3A);
+	if (id != WP3D_ID_VALUE || ver != WP3D_VER_D4A) {
+		printk("FAIL: bad ID/VER (need %08x)\n", WP3D_VER_D4A);
 		return 0;
 	}
 
@@ -253,6 +253,38 @@ int main(void)
 		} else {
 			printk("FAIL: wp3d D3 wf_drop=%u pt_drop=%u\n", drop,
 			       pdrop);
+			return 0;
+		}
+	}
+
+	/* ---- D4a: token Ww:Wp + ATW pixel shift ---- */
+	fill_scene_d0();
+	memset(s_fb, 0, sizeof(s_fb));
+	flush_bufs();
+	make_job(&job, 4, 4, 4);
+	job.token_weight = (1u << 16) | 3u; /* Ww=3 Wp=1 */
+	job.atw_yaw = 10;
+	job.atw_pitch = 0;
+	job.atw_max_px = 32;
+	job.ctrl_extra = WP3D_CTRL_EN_ATW;
+	ret = wp3d_ip_run_poll(dev, &job, K_MSEC(5000));
+	st = wp3d_ip_read_status(dev);
+	sys_cache_data_invd_range(s_fb, sizeof(s_fb));
+	{
+		uint32_t tw = wp3d_ip_read_stat(dev, WP3D_REG_STAT_TOKENS_W);
+		uint32_t tp = wp3d_ip_read_stat(dev, WP3D_REG_STAT_TOKENS_P);
+		uint32_t fl = wp3d_ip_read_stat(dev, WP3D_REG_STAT_FLAGS);
+		/* Top edge y=8 shifted +10 → sample (18,8) */
+		uint32_t sample = s_fb[8u * FB_W + 18u] & 0x00ffffffu;
+
+		printk("D4a ret=%d tok_w=%u tok_p=%u flags=%08x sample18=%08x\n",
+		       ret, tw, tp, fl, sample);
+		if (ret == 0 && (st & WP3D_STATUS_DONE) && tw >= 1u && tp >= 1u &&
+		    (fl & WP3D_STAT_FLAG_ATW) && sample != 0u) {
+			printk("PASS: wp3d D4 token+atw\n");
+		} else {
+			printk("FAIL: wp3d D4 tw=%u tp=%u fl=%08x s=%08x\n", tw,
+			       tp, fl, sample);
 		}
 	}
 	return 0;

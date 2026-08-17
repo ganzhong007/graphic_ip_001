@@ -1,5 +1,5 @@
 `timescale 1ns / 1ps
-// AuraCore WP3D Render IP D1a: wire frustum cull + particle size sprites + Z color
+// AuraCore WP3D Render IP D4a: token burst weights + ATW pixel shift
 // Q8.8 x/y -> screen px; depth-colored ARGB8888 pixel writes via AXI master.
 module wp3d_render_ip_d0 #(
   parameter integer C_S_AXI_DATA_WIDTH = 32,
@@ -71,7 +71,7 @@ module wp3d_render_ip_d0 #(
 );
 
   localparam ID_VAL  = 32'h5750_3344; // 'WP3D'
-  localparam VER_VAL = 32'h0001_0007; // D3a: dirty edge + dedup + slab
+  localparam VER_VAL = 32'h0001_0008; // D4a: token weights + ATW shift
 
   localparam CTRL_EN_WIRE     = 32'h010;
   localparam CTRL_EN_PARTICLE = 32'h020;
@@ -139,8 +139,11 @@ module wp3d_render_ip_d0 #(
   reg [4:0]  load_idx;
   reg [4:0]  vtx_loaded, wire_total, prt_total;
   reg [4:0]  wire_idx, prt_idx;
-  reg        wire_turn;
+  reg        tok_phase; /* 0=wire burst, 1=particle burst */
+  reg [15:0] tok_burst_left;
+  reg [15:0] tok_w_cfg, tok_p_cfg;
   reg        run_wire, run_prt;
+  reg        atw_active;
 
   reg signed [15:0] vtx_x [0:MAX_V-1];
   reg signed [15:0] vtx_y [0:MAX_V-1];
@@ -195,17 +198,37 @@ module wp3d_render_ip_d0 #(
   wire [15:0] dst_h_u = (r_dst_h > 32'd65535) ? 16'hFFFF : r_dst_h[15:0];
   wire        mono_mode = (r_disp_mode[1:0] == 2'd0);
 
+  /* ATW: signed pixel shift from YAW/PITCH, clamped by ATW_MAX_PX */
+  wire        atw_req = r_ctrl[6] | r_atw_ctrl[0];
+  wire signed [15:0] atw_yaw_s = r_atw_yaw[15:0];
+  wire signed [15:0] atw_pit_s = r_atw_pitch[15:0];
+  wire [15:0] atw_max_u = (r_atw_max[15:0] == 16'd0) ? 16'd32 : r_atw_max[15:0];
+  wire signed [15:0] atw_max_s = $signed(atw_max_u);
+  wire signed [15:0] atw_dx_raw = atw_req ? atw_yaw_s : 16'sd0;
+  wire signed [15:0] atw_dy_raw = atw_req ? atw_pit_s : 16'sd0;
+  wire signed [15:0] atw_dx =
+      (atw_dx_raw > atw_max_s) ? atw_max_s :
+      (atw_dx_raw < -atw_max_s) ? -atw_max_s : atw_dx_raw;
+  wire signed [15:0] atw_dy =
+      (atw_dy_raw > atw_max_s) ? atw_max_s :
+      (atw_dy_raw < -atw_max_s) ? -atw_max_s : atw_dy_raw;
+  wire signed [15:0] eff_ox = r_origin_x[15:0] + atw_dx;
+  wire signed [15:0] eff_oy = r_origin_y[15:0] + atw_dy;
+
   wire signed [15:0] scr_x = pix_x >>> 8;
   wire signed [15:0] scr_y = pix_y >>> 8;
   wire signed [31:0] scr_x_o = $signed({{16{scr_x[15]}}, scr_x}) +
-                               $signed({{16{r_origin_x[15]}}, r_origin_x[15:0]});
+                               $signed({{16{eff_ox[15]}}, eff_ox});
   wire signed [31:0] scr_y_o = $signed({{16{scr_y[15]}}, scr_y}) +
-                               $signed({{16{r_origin_y[15]}}, r_origin_y[15:0]});
+                               $signed({{16{eff_oy[15]}}, eff_oy});
   wire [15:0] px_u = scr_x_o[15:0];
   wire [15:0] py_u = scr_y_o[15:0];
   wire        in_bounds = (scr_x_o >= 0) && (scr_y_o >= 0) &&
                           (px_u < dst_w_u) && (py_u < dst_h_u);
   wire [31:0] pix_addr = r_dst_lo + (py_u * eff_stride) + (px_u << 2);
+
+  wire [15:0] token_w_w = (r_token[15:0] == 16'd0) ? 16'd1 : r_token[15:0];
+  wire [15:0] token_w_p = (r_token[31:16] == 16'd0) ? 16'd1 : r_token[31:16];
 
   wire [4:0] cap_vtx = (r_vtx_count > MAX_V) ? MAX_V[4:0] : r_vtx_count[4:0];
   wire [4:0] cap_edge_raw = (r_edge_count > MAX_E) ? MAX_E[4:0] : r_edge_count[4:0];
@@ -476,7 +499,9 @@ module wp3d_render_ip_d0 #(
       load_idx <= 5'd0; vtx_loaded <= 5'd0;
       wire_total <= 5'd0; prt_total <= 5'd0;
       wire_idx <= 5'd0; prt_idx <= 5'd0;
-      wire_turn <= 1'b0;
+      tok_phase <= 1'b0; tok_burst_left <= 16'd1;
+      tok_w_cfg <= 16'd1; tok_p_cfg <= 16'd1;
+      atw_active <= 1'b0;
       run_wire <= 1'b0; run_prt <= 1'b0;
       ln_steps <= 16'd0; ln_step_i <= 16'd0;
     end else begin
@@ -567,7 +592,12 @@ module wp3d_render_ip_d0 #(
             perf <= 32'd0;
             wire_idx <= 5'd0;
             prt_idx <= 5'd0;
-            wire_turn <= 1'b0;
+            tok_phase <= 1'b0;
+            tok_w_cfg <= token_w_w;
+            tok_p_cfg <= token_w_p;
+            tok_burst_left <= token_w_w;
+            atw_active <= (s_axi_wdata[6] | r_atw_ctrl[0]) &&
+                          ((r_atw_yaw[15:0] != 16'd0) || (r_atw_pitch[15:0] != 16'd0));
             vtx_loaded <= cap_vtx;
             wire_total <= cap_edge;
             prt_total <= cap_prt;
@@ -580,6 +610,7 @@ module wp3d_render_ip_d0 #(
             r_stat_pix_writes <= 32'd0;
             r_stat_tok_w <= 32'd0;
             r_stat_tok_p <= 32'd0;
+            r_stat_flags <= {31'h0, (s_axi_wdata[6] | r_atw_ctrl[0])};
 
             /* D0b: skip CLEAR_FB — software clears framebuffer */
             if (start_run_wire && (cap_vtx != 5'd0)) begin
@@ -755,8 +786,22 @@ module wp3d_render_ip_d0 #(
           if (abort_req) begin
             err_code <= ERR_ABORT;
             m_state <= ST_ERR;
-          end else if (run_wire && (wire_idx < wire_total) &&
-                       (!run_prt || wire_turn || (prt_idx >= prt_total))) begin
+          end else begin
+            /* Switch phase if current side has no remaining work */
+            if ((tok_phase == 1'b0) &&
+                !(run_wire && (wire_idx < wire_total)) &&
+                (run_prt && (prt_idx < prt_total))) begin
+              tok_phase <= 1'b1;
+              tok_burst_left <= tok_p_cfg;
+            end else if ((tok_phase == 1'b1) &&
+                         !(run_prt && (prt_idx < prt_total)) &&
+                         (run_wire && (wire_idx < wire_total))) begin
+              tok_phase <= 1'b0;
+              tok_burst_left <= tok_w_cfg;
+            end
+
+            if (run_wire && (wire_idx < wire_total) &&
+                ((tok_phase == 1'b0) || !(run_prt && (prt_idx < prt_total)))) begin
             begin : pick_edge
               reg [15:0] ei, ej, a, b, pi, pj, pa, pb;
               reg        dirty_ok, dup;
@@ -783,24 +828,44 @@ module wp3d_render_ip_d0 #(
                 wire_idx <= wire_idx + 5'd1;
                 r_stat_wf_done <= r_stat_wf_done + 32'd1;
                 r_stat_wf_drop <= r_stat_wf_drop + 32'd1;
-                if (run_prt)
-                  wire_turn <= 1'b1;
+                r_stat_tok_w <= r_stat_tok_w + 32'd1;
+                if (tok_phase == 1'b0) begin
+                  if (tok_burst_left <= 16'd1) begin
+                    tok_phase <= 1'b1;
+                    tok_burst_left <= tok_p_cfg;
+                  end else
+                    tok_burst_left <= tok_burst_left - 16'd1;
+                end
               end else if ((ei < vtx_loaded) && (ej < vtx_loaded)) begin
                 m_state <= ST_WIRE_INIT;
               end else begin
                 wire_idx <= wire_idx + 5'd1;
                 r_stat_wf_done <= r_stat_wf_done + 32'd1;
-                if (run_prt)
-                  wire_turn <= 1'b1;
+                r_stat_tok_w <= r_stat_tok_w + 32'd1;
+                if (tok_phase == 1'b0) begin
+                  if (tok_burst_left <= 16'd1) begin
+                    tok_phase <= 1'b1;
+                    tok_burst_left <= tok_p_cfg;
+                  end else
+                    tok_burst_left <= tok_burst_left - 16'd1;
+                end
               end
             end
           end else if (run_prt && (prt_idx < prt_total) &&
-                       (!run_wire || !wire_turn || (wire_idx >= wire_total))) begin
+                       ((tok_phase == 1'b1) || !(run_wire && (wire_idx < wire_total)))) begin
             /* Slab mask: 0 = all alive/dirty; else require bitN */
             if ((r_slab0 != 32'd0) && !r_slab0[prt_idx]) begin
               prt_idx <= prt_idx + 5'd1;
               r_stat_pt_done <= r_stat_pt_done + 32'd1;
               r_stat_pt_drop <= r_stat_pt_drop + 32'd1;
+              r_stat_tok_p <= r_stat_tok_p + 32'd1;
+              if (tok_phase == 1'b1) begin
+                if (tok_burst_left <= 16'd1) begin
+                  tok_phase <= 1'b0;
+                  tok_burst_left <= tok_w_cfg;
+                end else
+                  tok_burst_left <= tok_burst_left - 16'd1;
+              end
             end else if (prt_life[prt_idx] != 8'd0) begin
               if (r_flags[2] && (r_depth_fog[7:0] != 8'd0) &&
                   (prt_z[prt_idx][15:8] >= r_depth_fog[7:0])) begin
@@ -808,6 +873,14 @@ module wp3d_render_ip_d0 #(
                 prt_idx <= prt_idx + 5'd1;
                 r_stat_pt_done <= r_stat_pt_done + 32'd1;
                 r_stat_pt_drop <= r_stat_pt_drop + 32'd1;
+                r_stat_tok_p <= r_stat_tok_p + 32'd1;
+                if (tok_phase == 1'b1) begin
+                  if (tok_burst_left <= 16'd1) begin
+                    tok_phase <= 1'b0;
+                    tok_burst_left <= tok_w_cfg;
+                  end else
+                    tok_burst_left <= tok_burst_left - 16'd1;
+                end
               end else begin : prt_start
                 reg signed [15:0] nx, ny;
                 reg [7:0] nl;
@@ -831,6 +904,14 @@ module wp3d_render_ip_d0 #(
                   prt_idx <= prt_idx + 5'd1;
                   r_stat_pt_done <= r_stat_pt_done + 32'd1;
                   r_stat_pt_drop <= r_stat_pt_drop + 32'd1;
+                  r_stat_tok_p <= r_stat_tok_p + 32'd1;
+                  if (tok_phase == 1'b1) begin
+                    if (tok_burst_left <= 16'd1) begin
+                      tok_phase <= 1'b0;
+                      tok_burst_left <= tok_w_cfg;
+                    end else
+                      tok_burst_left <= tok_burst_left - 16'd1;
+                  end
                 end else begin
                   spr_base_x <= nx;
                   spr_base_y <= ny;
@@ -847,9 +928,18 @@ module wp3d_render_ip_d0 #(
             end else begin
               prt_idx <= prt_idx + 5'd1;
               r_stat_pt_done <= r_stat_pt_done + 32'd1;
+              r_stat_tok_p <= r_stat_tok_p + 32'd1;
+              if (tok_phase == 1'b1) begin
+                if (tok_burst_left <= 16'd1) begin
+                  tok_phase <= 1'b0;
+                  tok_burst_left <= tok_w_cfg;
+                end else
+                  tok_burst_left <= tok_burst_left - 16'd1;
+              end
             end
           end else begin
             m_state <= ST_DONE;
+          end
           end
         end
 
@@ -877,13 +967,13 @@ module wp3d_render_ip_d0 #(
               sy1 = y1 >>> 8;
               /* D1 frustum: drop if both endpoints outside screen AABB */
               ox0 = $signed({{16{sx0[15]}}, sx0}) +
-                    $signed({{16{r_origin_x[15]}}, r_origin_x[15:0]});
+                    $signed({{16{eff_ox[15]}}, eff_ox});
               oy0 = $signed({{16{sy0[15]}}, sy0}) +
-                    $signed({{16{r_origin_y[15]}}, r_origin_y[15:0]});
+                    $signed({{16{eff_oy[15]}}, eff_oy});
               ox1 = $signed({{16{sx1[15]}}, sx1}) +
-                    $signed({{16{r_origin_x[15]}}, r_origin_x[15:0]});
+                    $signed({{16{eff_ox[15]}}, eff_ox});
               oy1 = $signed({{16{sy1[15]}}, sy1}) +
-                    $signed({{16{r_origin_y[15]}}, r_origin_y[15:0]});
+                    $signed({{16{eff_oy[15]}}, eff_oy});
               in0 = (ox0 >= 0) && (oy0 >= 0) &&
                     (ox0 < $signed({16'd0, dst_w_u})) &&
                     (oy0 < $signed({16'd0, dst_h_u}));
@@ -894,8 +984,14 @@ module wp3d_render_ip_d0 #(
                 wire_idx <= wire_idx + 5'd1;
                 r_stat_wf_done <= r_stat_wf_done + 32'd1;
                 r_stat_wf_drop <= r_stat_wf_drop + 32'd1;
-                if (run_prt)
-                  wire_turn <= 1'b1;
+                r_stat_tok_w <= r_stat_tok_w + 32'd1;
+                if (tok_phase == 1'b0) begin
+                  if (tok_burst_left <= 16'd1) begin
+                    tok_phase <= 1'b1;
+                    tok_burst_left <= tok_p_cfg;
+                  end else
+                    tok_burst_left <= tok_burst_left - 16'd1;
+                end
                 m_state <= ST_RENDER;
               end else if (r_flags[1] && (r_depth_fog[7:0] != 8'd0) &&
                            (z0[15:8] >= r_depth_fog[7:0]) &&
@@ -904,8 +1000,14 @@ module wp3d_render_ip_d0 #(
                 wire_idx <= wire_idx + 5'd1;
                 r_stat_wf_done <= r_stat_wf_done + 32'd1;
                 r_stat_wf_drop <= r_stat_wf_drop + 32'd1;
-                if (run_prt)
-                  wire_turn <= 1'b1;
+                r_stat_tok_w <= r_stat_tok_w + 32'd1;
+                if (tok_phase == 1'b0) begin
+                  if (tok_burst_left <= 16'd1) begin
+                    tok_phase <= 1'b1;
+                    tok_burst_left <= tok_p_cfg;
+                  end else
+                    tok_burst_left <= tok_burst_left - 16'd1;
+                end
                 m_state <= ST_RENDER;
               end else begin
               dx = sx1 - sx0;
@@ -956,8 +1058,13 @@ module wp3d_render_ip_d0 #(
             wire_idx <= wire_idx + 5'd1;
             r_stat_wf_done <= r_stat_wf_done + 32'd1;
             r_stat_tok_w <= r_stat_tok_w + 32'd1;
-            if (run_prt)
-              wire_turn <= 1'b1;
+            if (tok_phase == 1'b0) begin
+              if (tok_burst_left <= 16'd1) begin
+                tok_phase <= 1'b1;
+                tok_burst_left <= tok_p_cfg;
+              end else
+                tok_burst_left <= tok_burst_left - 16'd1;
+            end
             m_state <= ST_RENDER;
           end else if (in_bounds) begin
             glow_i <= 3'd0;
@@ -1056,8 +1163,13 @@ module wp3d_render_ip_d0 #(
                 prt_idx <= prt_idx + 5'd1;
                 r_stat_pt_done <= r_stat_pt_done + 32'd1;
                 r_stat_tok_p <= r_stat_tok_p + 32'd1;
-                if (run_wire)
-                  wire_turn <= 1'b0;
+                if (tok_phase == 1'b1) begin
+                  if (tok_burst_left <= 16'd1) begin
+                    tok_phase <= 1'b0;
+                    tok_burst_left <= tok_w_cfg;
+                  end else
+                    tok_burst_left <= tok_burst_left - 16'd1;
+                end
                 m_state <= ST_RENDER;
               end
             end
@@ -1184,8 +1296,13 @@ module wp3d_render_ip_d0 #(
                     prt_idx <= prt_idx + 5'd1;
                     r_stat_pt_done <= r_stat_pt_done + 32'd1;
                     r_stat_tok_p <= r_stat_tok_p + 32'd1;
-                    if (run_wire)
-                      wire_turn <= 1'b0;
+                    if (tok_phase == 1'b1) begin
+                      if (tok_burst_left <= 16'd1) begin
+                        tok_phase <= 1'b0;
+                        tok_burst_left <= tok_w_cfg;
+                      end else
+                        tok_burst_left <= tok_burst_left - 16'd1;
+                    end
                     m_state <= ST_RENDER;
                   end
                 end
@@ -1288,8 +1405,13 @@ module wp3d_render_ip_d0 #(
                 prt_idx <= prt_idx + 5'd1;
                 r_stat_pt_done <= r_stat_pt_done + 32'd1;
                 r_stat_tok_p <= r_stat_tok_p + 32'd1;
-                if (run_wire)
-                  wire_turn <= 1'b0;
+                if (tok_phase == 1'b1) begin
+                  if (tok_burst_left <= 16'd1) begin
+                    tok_phase <= 1'b0;
+                    tok_burst_left <= tok_w_cfg;
+                  end else
+                    tok_burst_left <= tok_burst_left - 16'd1;
+                end
                 m_state <= ST_RENDER;
               end
             end

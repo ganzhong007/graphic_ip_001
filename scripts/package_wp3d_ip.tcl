@@ -38,7 +38,7 @@ catch {
   set_property master_address_space_ref Data [ipx::get_bus_interfaces m_axi -of_objects $core]
 }
 
-set_property core_revision 8 $core
+set_property core_revision 9 $core
 ipx::create_xgui_files $core
 ipx::update_checksums $core
 ipx::save_core $core

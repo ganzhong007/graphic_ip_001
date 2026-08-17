@@ -1,32 +1,28 @@
-# WP3D / AuraCore ? D0?D3 ????
+# WP3D / AuraCore ? D0?D4 ????
 
-> ??????? [`auracore_wp3d_????.md`](auracore_wp3d_????.md)  
-> RTL?`hw/wp3d_render_ip/`  
-> Lite ???`0x80020000`
+> RTL?`hw/wp3d_render_ip/` @ `0x80020000`
 
-## ???????
+## ????
 
-| ? | ?? | ??? |
-|----|------|--------|
-| D0b | ???? FB | `PASS: wp3d dual wire+particle D0b` |
-| D0c | 120 Hz | `PASS: wp3d D0c 120Hz no overrun` |
-| D1a | ?? + size | `PASS: wp3d D1 frustum+size` |
-| D2a | Hollow/Point-Z | `PASS: wp3d D2 hollowz` |
-| D2b | Glow + STEP_P | `PASS: wp3d D2b glow+step` |
-| D3a | dirty edge + ?? + slab | `PASS: wp3d D3 dirty+dedup+slab` |
+| ? | ??? |
+|----|--------|
+| D0b | `PASS: wp3d dual wire+particle D0b` |
+| D0c | `PASS: wp3d D0c 120Hz no overrun` |
+| D1a | `PASS: wp3d D1 frustum+size` |
+| D2a | `PASS: wp3d D2 hollowz` |
+| D2b | `PASS: wp3d D2b glow+step` |
+| D3a | `PASS: wp3d D3 dirty+dedup+slab` |
+| D4a | `PASS: wp3d D4 token+atw` |
 
-## D3a?VER `0x00010007`?
+## D4a?VER `0x00010008`?2026-08-17?
 
-- `EDGE_DIRTY @0x11C`?0=?????? bitN=1 ?????  
-- ??????`(min(i,j),max(i,j))` ????????? drop  
-- `PRT_SLAB_MASK0`?0=??????? bitN=1 ???  
-
-### ???2026-08-17?
+- `TOKEN_WEIGHT` Ww:Wp ????
+- `CTRL.EN_ATW` + YAW/PITCH/MAX ????
+- `STAT_FLAGS[0]` ATW ????
 
 ```
-VER=00010007
-D3a ret=0 wf_drop=2 pt_drop=3
-PASS: wp3d D3 dirty+dedup+slab
+D4a ret=0 tok_w/tok_p >=1 flags ATW sample18!=0
+PASS: wp3d D4 token+atw
 ```
 
-??? **D4**?IMU/ATW/DVFS????+ ???????
+????DVFS / ???? / MIPI ???

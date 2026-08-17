@@ -34,6 +34,10 @@ struct wp3d_job {
 	uint32_t prt_capacity;
 	uint32_t prt_quota;
 	uint32_t slab_mask0; /* 0=all; else bitN enables particle N */
+	uint32_t token_weight; /* [15:0]=Ww [31:16]=Wp; 0→1 */
+	int16_t atw_yaw;
+	int16_t atw_pitch;
+	uint16_t atw_max_px;
 };
 
 uint32_t wp3d_ip_read_id(const struct device *dev);

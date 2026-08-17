@@ -9,13 +9,14 @@ extern "C" {
 #endif
 
 #define WP3D_ID_VALUE              0x57503344u /* 'WP3D' */
-#define WP3D_VER_D3A               0x00010007u /* D3a: dirty edge + dedup + slab */
-#define WP3D_VER_D2B               WP3D_VER_D3A
-#define WP3D_VER_D2A               WP3D_VER_D3A
-#define WP3D_VER_D1A               WP3D_VER_D3A
-#define WP3D_VER_D0C               WP3D_VER_D3A
-#define WP3D_VER_D0B               WP3D_VER_D3A
-#define WP3D_VER_D0                WP3D_VER_D3A
+#define WP3D_VER_D4A               0x00010008u /* D4a: token weights + ATW */
+#define WP3D_VER_D3A               WP3D_VER_D4A
+#define WP3D_VER_D2B               WP3D_VER_D4A
+#define WP3D_VER_D2A               WP3D_VER_D4A
+#define WP3D_VER_D1A               WP3D_VER_D4A
+#define WP3D_VER_D0C               WP3D_VER_D4A
+#define WP3D_VER_D0B               WP3D_VER_D4A
+#define WP3D_VER_D0                WP3D_VER_D4A
 
 #define WP3D_REG_ID                0x000u
 #define WP3D_REG_VER               0x004u
@@ -119,6 +120,8 @@ extern "C" {
 #define WP3D_FLAG_HOLLOW_Z_EN      (1u << 1)
 #define WP3D_FLAG_POINT_Z_EN       (1u << 2)
 #define WP3D_FLAG_STEP_P_EN        (1u << 3)
+
+#define WP3D_STAT_FLAG_ATW         (1u << 0)
 
 /* COMPOSE */
 #define WP3D_COMPOSE_WIRE_THEN_P   0u
