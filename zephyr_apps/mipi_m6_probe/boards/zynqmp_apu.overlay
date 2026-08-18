@@ -1,0 +1,27 @@
+/*
+ * M6: LVGL ram-fb 360x640 + font_vec @0x80010000 → MIPI VDMA @0x80030000
+ */
+#include <zephyr/dt-bindings/interrupt-controller/arm-gic.h>
+
+/ {
+	chosen {
+		zephyr,display = &ram_fb;
+	};
+
+	ram_fb: ram_fb {
+		compatible = "vg,ram-fb";
+		width = <360>;
+		height = <640>;
+		status = "okay";
+	};
+};
+
+&soc {
+	font_vec: font-vec@80010000 {
+		compatible = "vg,font-vec-ip";
+		reg = <0x0 0x80010000 0x0 0x10000>;
+		interrupt-parent = <&gic>;
+		interrupts = <GIC_SPI 89 IRQ_TYPE_LEVEL IRQ_DEFAULT_PRIORITY>;
+		status = "okay";
+	};
+};

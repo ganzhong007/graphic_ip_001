@@ -1,0 +1,22 @@
+/*
+ * M5: font_vec @0x80010000 + WP3D @0x80020000 + VDMA @0x80030000
+ */
+#include <zephyr/dt-bindings/interrupt-controller/arm-gic.h>
+
+&soc {
+	font_vec: font-vec@80010000 {
+		compatible = "vg,font-vec-ip";
+		reg = <0x0 0x80010000 0x0 0x10000>;
+		interrupt-parent = <&gic>;
+		interrupts = <GIC_SPI 89 IRQ_TYPE_LEVEL IRQ_DEFAULT_PRIORITY>;
+		status = "okay";
+	};
+
+	wp3d: wp3d@80020000 {
+		compatible = "vg,wp3d-render-ip";
+		reg = <0x0 0x80020000 0x0 0x10000>;
+		interrupt-parent = <&gic>;
+		interrupts = <GIC_SPI 90 IRQ_TYPE_LEVEL IRQ_DEFAULT_PRIORITY>;
+		status = "okay";
+	};
+};

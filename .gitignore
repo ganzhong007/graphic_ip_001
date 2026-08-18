@@ -18,9 +18,14 @@ vivado_font_vec/
 # Local reference copies / vendor trees not part of this milestone
 ref_atk_1_led/
 ref_atk_custom_ip/
+ref_atk_mipi/
 tools/
 boot/
 ZU15EG_FontVector_IP_Design.files/
+
+# Vivado generated output (keep hw/ sources + build scripts)
+mipi_dsi_colorbar.gen/
+mipi_dsi_test.gen/
 
 # Flash / probe runtime outputs
 zephyr_atk_mpsoc_out/

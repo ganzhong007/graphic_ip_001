@@ -1,0 +1,15 @@
+/*
+ * M14: WP3D multi-pass brain wireframe → MIPI VDMA
+ * font_vec unused; wp3d @0x80020000 + VDMA @0x80030000
+ */
+#include <zephyr/dt-bindings/interrupt-controller/arm-gic.h>
+
+&soc {
+	wp3d: wp3d@80020000 {
+		compatible = "vg,wp3d-render-ip";
+		reg = <0x0 0x80020000 0x0 0x10000>;
+		interrupt-parent = <&gic>;
+		interrupts = <GIC_SPI 90 IRQ_TYPE_LEVEL IRQ_DEFAULT_PRIORITY>;
+		status = "okay";
+	};
+};

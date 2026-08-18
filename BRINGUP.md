@@ -1,4 +1,33 @@
-# Font Vector IP — ATK-MPSoC (ZU15EG) P0 Bring-up
+# Font Vector / AuraCore — ATK-MPSoC (ZU15EG) Bring-up
+
+## PS 与 PL（芯片分工）
+
+本工程跑在 **Zynq UltraScale+（ZU15EG）** 上。芯片内分两块：
+
+| 缩写 | 全称 | 是什么 |
+|------|------|--------|
+| **PS** | Processing System | **硬核处理器系统**：Cortex-A53、R5、DDR 控制器、UART、GIC、时钟/复位等。Zephyr / LVGL / 驱动跑在这里。 |
+| **PL** | Programmable Logic | **可编程逻辑（FPGA）**：bitstream 里的 `font_vec_ip`、`wp3d_render_ip`、MIPI DSI、VDMA 等硬件加速与外设。 |
+
+关系：
+
+- **PS** = CPU / OS 侧：准备顶点、字体 outline、写 AXI-Lite 寄存器、处理 IRQ  
+- **PL** = 硬件加速侧：光栅化字形、画线框/粒子、经 VDMA 出 MIPI  
+- 两边用 **AXI**（font_vec `0x80010000`、WP3D `0x80020000`、VDMA `0x80030000`）和 **IRQ**（`pl_ps_irq0` → GIC）通信  
+
+「下 bit / 烧 bitstream」是给 **PL** 编程；串口里看到的 Zephyr 跑在 **PS** 的 A53 上。AArch64 访问 PL MMIO 须经驱动 `device_map()` / `DEVICE_MMIO_MAP`，否则会 data abort。
+
+```mermaid
+flowchart LR
+  PS[PS: A53 + Zephyr] -->|AXI-Lite / IRQ| PL[PL: font_vec + WP3D + VDMA + DSI]
+  PL -->|AXI Master 写| DDR[DDR FB]
+  PS -->|读/组帧| DDR
+  PL --> MIPI[MIPI 屏]
+```
+
+WP3D / AuraCore 设计说明见 [`docs/wp3d_auracore_设计.md`](docs/wp3d_auracore_设计.md)（含同节展开）。
+
+---
 
 ## 中文记录（P0 AXI-Master 图案填充）
 
@@ -432,5 +461,7 @@ With TF-A: tick works; `irq_count=1` on `START|IRQ_EN`.
 ## Next steps
 
 1. ~~Zephyr / TF-A / PL IRQ / P0–P2f（layer blend + RAM FB）~~ **DONE**.  
-2. Optionally rebuild FSBL from current XSA for SD/`BOOT.BIN`.  
-3. Optional next: 物理 DP/LCD、多字串、字库裁剪。
+2. ~~WP3D D0–D4~~ **DONE**（见 [`docs/wp3d_auracore_设计.md`](docs/wp3d_auracore_设计.md)）。  
+3. ~~MIPI 显示通路 M0–M12~~ **DONE**（彩条→VDMA→LVGL→AuraCore 屏上展示；见 [`docs/mipi_display_通路计划.md`](docs/mipi_display_通路计划.md)）。  
+4. **M13**：SD/`BOOT.BIN` 脱机启动 M12（`scripts/build_boot_bin_m12.ps1` → `boot/out/BOOT.BIN`）。  
+5. **M14**：WP3D 多 job 脑轮廓（`zephyr_apps/mipi_m14_brain_probe`，见设计 §3.2.1）。
