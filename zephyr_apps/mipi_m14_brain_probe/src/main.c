@@ -13,9 +13,10 @@
 /*
  * M14: render docs/assets/brain_model_frame.png with WP3D.
  *
- * Hardware limits (current bit): MAX_V/E/P=16 per START, Q8.8 screen ≈0..127.
- * Software builds contour rings + cube + grid + dots, submits batches of 16,
- * composites into one 120×120 ARGB canvas, then scale-blits to 720×1280.
+ * Hardware limits (current bit): MAX_V/E=128, MAX_P=64 per START, Q8.8 screen ≈0..127.
+ * Software builds contour rings + cube + grid + dots, submits larger batches,
+ * composites into one 120×120 ARGB canvas, then bilinear-blits to 720×1280.
+ * AA: WP3D Glow (4-neighbor halo) on every job + bilinear upsample (not 6× nearest).
  */
 
 #define WP3D_NODE    DT_NODELABEL(wp3d)
@@ -36,7 +37,9 @@
 #define BLIT_X0      ((PANEL_W - BLIT_W) / 2u)
 #define BLIT_Y0      ((PANEL_H - BLIT_H) / 2u)
 
-#define BATCH        16u
+#define EDGE_BATCH   64u
+#define VTX_BATCH    (EDGE_BATCH * 2u)
+#define PRT_BATCH    64u
 #define N_SLICE      16u
 #define N_RING       12u
 #define N_GRID       5u
@@ -45,6 +48,10 @@
 
 #define CX           60
 #define CY           62
+#define GLOW_AA      1u
+#define BG_R         0x05u
+#define BG_G         0x08u
+#define BG_B         0x0cu
 
 #define MM2S_VDMACR        0x00u
 #define MM2S_VDMASR        0x04u
@@ -55,9 +62,21 @@
 
 static uint8_t s_panel[PANEL_BYTES] __aligned(64);
 static uint32_t s_wp[WP_W * WP_H] __aligned(64);
-static wp3d_vertex_t s_vtx[BATCH] __aligned(64);
-static wp3d_edge_t s_edge[BATCH] __aligned(64);
-static wp3d_particle_t s_prt[BATCH] __aligned(64);
+
+/*
+ * VDMA RGB888 byte0,1,2 plus axis_subset_converter
+ * TDATA_REMAP {tdata[15:8],tdata[7:0],tdata[23:16]} → panel (R,G,B) = (G,R,B).
+ * Store swapped so logical RGB matches the screen.
+ */
+static void panel_put(uint32_t off, uint8_t r, uint8_t g, uint8_t b)
+{
+	s_panel[off + 0u] = g;
+	s_panel[off + 1u] = r;
+	s_panel[off + 2u] = b;
+}
+static wp3d_vertex_t s_vtx[VTX_BATCH] __aligned(64);
+static wp3d_edge_t s_edge[EDGE_BATCH] __aligned(64);
+static wp3d_particle_t s_prt[PRT_BATCH] __aligned(64);
 static mm_reg_t s_vdma;
 
 /* sin(n * 360/64 °) in Q15 */
@@ -109,9 +128,9 @@ static void project(int32_t x, int32_t y, int32_t z, uint32_t yaw,
 
 	*px = CX + x1 + (z1 >> 1);
 	*py = CY - y1 + (z1 >> 2);
-	zq = 40 + (z1 + 50);
-	if (zq < 0) {
-		zq = 0;
+	zq = 80 + z1;
+	if (zq < 16) {
+		zq = 16;
 	}
 	if (zq > 200) {
 		zq = 200;
@@ -278,7 +297,7 @@ static int submit_cube_sel(const struct device *dev, uint32_t yaw, int near)
 		if (is_near != near) {
 			continue;
 		}
-		if (n >= 8u) {
+		if (n >= EDGE_BATCH) {
 			break;
 		}
 		kept = emit_edge(n, px[e[i][0]], py[e[i][0]], pz[e[i][0]],
@@ -290,7 +309,7 @@ static int submit_cube_sel(const struct device *dev, uint32_t yaw, int near)
 	if (n == 0u) {
 		return 0;
 	}
-	return run_wire(dev, n * 2u, n, 0);
+	return run_wire(dev, n * 2u, n, GLOW_AA);
 }
 
 static int submit_grid(const struct device *dev, uint32_t yaw)
@@ -311,7 +330,7 @@ static int submit_grid(const struct device *dev, uint32_t yaw)
 			n++;
 		}
 	}
-	ret = run_wire(dev, n * 2u, n, 0);
+	ret = run_wire(dev, n * 2u, n, GLOW_AA);
 	if (ret) {
 		return ret;
 	}
@@ -327,7 +346,7 @@ static int submit_grid(const struct device *dev, uint32_t yaw)
 			n++;
 		}
 	}
-	return run_wire(dev, n * 2u, n, 0);
+	return run_wire(dev, n * 2u, n, GLOW_AA);
 }
 
 static int submit_brain(const struct device *dev, uint32_t yaw, uint32_t *edges_out)
@@ -367,8 +386,8 @@ static int submit_brain(const struct device *dev, uint32_t yaw, uint32_t *edges_
 				      bz[k1])) {
 				n++;
 			}
-			if (n == 8u) {
-				ret = run_wire(dev, n * 2u, n, 1);
+			if (n == EDGE_BATCH) {
+				ret = run_wire(dev, n * 2u, n, GLOW_AA);
 				if (ret) {
 					return ret;
 				}
@@ -377,7 +396,7 @@ static int submit_brain(const struct device *dev, uint32_t yaw, uint32_t *edges_
 			}
 		}
 		if (n > 0u) {
-			ret = run_wire(dev, n * 2u, n, 1);
+			ret = run_wire(dev, n * 2u, n, GLOW_AA);
 			if (ret) {
 				return ret;
 			}
@@ -392,8 +411,8 @@ static int submit_dots(const struct device *dev, uint32_t yaw)
 {
 	uint32_t i, n = 0;
 
-	for (i = 0; i < BATCH; i++) {
-		uint32_t sl = 2u + (i * (N_SLICE - 4u)) / BATCH;
+	for (i = 0; i < PRT_BATCH; i++) {
+		uint32_t sl = 2u + (i * (N_SLICE - 4u)) / PRT_BATCH;
 		int16_t env = isin((sl * 32u) / (N_SLICE - 1u));
 		int32_t rx = 5 + (22 * (int32_t)env) / 32767;
 		int32_t rz = 4 + (16 * (int32_t)env) / 32767;
@@ -421,7 +440,7 @@ static int submit_dots(const struct device *dev, uint32_t yaw)
 	if (n == 0u) {
 		return 0;
 	}
-	return run_pts(dev, n, 1);
+	return run_pts(dev, n, GLOW_AA);
 }
 
 static int render_frame(const struct device *dev, uint32_t yaw, uint32_t *edges)
@@ -456,10 +475,70 @@ static void panel_fill(uint8_t r, uint8_t g, uint8_t b)
 	uint32_t i;
 
 	for (i = 0; i < PANEL_W * PANEL_H; i++) {
-		s_panel[i * 3u + 0u] = r;
-		s_panel[i * 3u + 1u] = g;
-		s_panel[i * 3u + 2u] = b;
+		panel_put(i * 3u, r, g, b);
 	}
+}
+
+static void argb_to_rgb(uint32_t argb, uint8_t *r, uint8_t *g, uint8_t *b)
+{
+	uint8_t g0 = (uint8_t)((argb >> 8) & 0xffu);
+	uint8_t t, pr, pg, pb;
+
+	/* MONO IP: pixel is (0, 255-z, 0). Recolor in software so mid stays green;
+	 * hardware 24-bit Z palette was skipping green (only near-blue / far-red).
+	 */
+	if (((argb & 0x00ffffffu) == 0u) || (g0 == 0u)) {
+		*r = BG_R;
+		*g = BG_G;
+		*b = BG_B;
+		return;
+	}
+	t = (uint8_t)(255u - g0);
+	if (t < 80u) {
+		pr = 0;
+		pg = 220;
+		pb = 255;
+	} else if (t < 176u) {
+		pr = 0;
+		pg = 255;
+		pb = 24;
+	} else {
+		pr = 200;
+		pg = 220;
+		pb = 0;
+	}
+	*r = (uint8_t)(((uint16_t)pr * g0) / 255u);
+	*g = (uint8_t)(((uint16_t)pg * g0) / 255u);
+	*b = (uint8_t)(((uint16_t)pb * g0) / 255u);
+}
+
+static uint8_t lerp256(uint8_t a, uint8_t b, uint32_t t)
+{
+	return (uint8_t)(((uint32_t)a * (256u - t) + (uint32_t)b * t) >> 8);
+}
+
+/* Pixel-center map: u = (dst + 0.5)/SCALE - 0.5, Q8, clamped to [0, maxn-1]. */
+static void src_tap(uint32_t dst, uint32_t maxn, uint32_t *i0, uint32_t *i1,
+		    uint32_t *frac)
+{
+	int32_t u = (int32_t)(((dst << 8) + 128u) / SCALE) - 128;
+	uint32_t last = maxn - 1u;
+
+	if (u <= 0) {
+		*i0 = 0u;
+		*i1 = 0u;
+		*frac = 0u;
+		return;
+	}
+	if ((uint32_t)u >= (last << 8)) {
+		*i0 = last;
+		*i1 = last;
+		*frac = 0u;
+		return;
+	}
+	*i0 = (uint32_t)u >> 8;
+	*i1 = *i0 + 1u;
+	*frac = (uint32_t)u & 255u;
 }
 
 static void blit_wp(void)
@@ -468,25 +547,30 @@ static void blit_wp(void)
 
 	sys_cache_data_invd_range(s_wp, sizeof(s_wp));
 	for (y = 0; y < BLIT_H; y++) {
-		uint32_t sy = y / SCALE;
-		uint32_t py = BLIT_Y0 + y;
-		uint32_t row = sy * WP_W;
+		uint32_t sy0, sy1, fy, py;
 
+		src_tap(y, WP_H, &sy0, &sy1, &fy);
+		py = BLIT_Y0 + y;
 		for (x = 0; x < BLIT_W; x++) {
-			uint32_t sx = x / SCALE;
-			uint32_t argb = s_wp[row + sx];
-			uint32_t px = BLIT_X0 + x;
-			uint32_t off = py * PANEL_STRIDE + px * 3u;
+			uint32_t sx0, sx1, fx, off;
+			uint8_t r00, g00, b00, r10, g10, b10;
+			uint8_t r01, g01, b01, r11, g11, b11;
+			uint8_t r0, g0, b0, r1, g1, b1;
 
-			if ((argb & 0x00ffffffu) == 0u) {
-				s_panel[off + 0u] = 0x05;
-				s_panel[off + 1u] = 0x08;
-				s_panel[off + 2u] = 0x0c;
-			} else {
-				s_panel[off + 0u] = (uint8_t)((argb >> 16) & 0xffu);
-				s_panel[off + 1u] = (uint8_t)((argb >> 8) & 0xffu);
-				s_panel[off + 2u] = (uint8_t)(argb & 0xffu);
-			}
+			src_tap(x, WP_W, &sx0, &sx1, &fx);
+			argb_to_rgb(s_wp[sy0 * WP_W + sx0], &r00, &g00, &b00);
+			argb_to_rgb(s_wp[sy0 * WP_W + sx1], &r10, &g10, &b10);
+			argb_to_rgb(s_wp[sy1 * WP_W + sx0], &r01, &g01, &b01);
+			argb_to_rgb(s_wp[sy1 * WP_W + sx1], &r11, &g11, &b11);
+			r0 = lerp256(r00, r10, fx);
+			g0 = lerp256(g00, g10, fx);
+			b0 = lerp256(b00, b10, fx);
+			r1 = lerp256(r01, r11, fx);
+			g1 = lerp256(g01, g11, fx);
+			b1 = lerp256(b01, b11, fx);
+			off = py * PANEL_STRIDE + (BLIT_X0 + x) * 3u;
+			panel_put(off, lerp256(r0, r1, fy), lerp256(g0, g1, fy),
+				  lerp256(b0, b1, fy));
 		}
 	}
 	sys_cache_data_flush_range(s_panel, sizeof(s_panel));
@@ -527,14 +611,14 @@ int main(void)
 	}
 	id = wp3d_ip_read_id(dev);
 	ver = wp3d_ip_read_ver(dev);
-	printk("WP3D ID=%08x VER=%08x canvas=%ux%u batch=%u\n", id, ver, WP_W,
-	       WP_H, BATCH);
+	printk("WP3D ID=%08x VER=%08x canvas=%ux%u edge_batch=%u prt_batch=%u\n",
+	       id, ver, WP_W, WP_H, EDGE_BATCH, PRT_BATCH);
 	if (id != WP3D_ID_VALUE) {
 		printk("FAIL: bad WP3D ID\n");
 		return 1;
 	}
 
-	panel_fill(0x05, 0x08, 0x0c);
+	panel_fill(BG_R, BG_G, BG_B);
 	sys_cache_data_flush_range(s_panel, sizeof(s_panel));
 	if (vdma_start() != 0) {
 		printk("FAIL: VDMA halted\n");
